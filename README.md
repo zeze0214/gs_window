@@ -51,6 +51,8 @@ cd ~/gs_window/renderer
 SCENE=300k QUAD=full ./run_demo.sh   # 장면과 quad 크기 바꾸기
 ```
 
+`run_demo.sh`는 관람자 화면 서버도 같이 띄웁니다. 같은 네트워크의 노트북 브라우저에서 `http://<보드 주소>:8080/`을 열면 맵 위에 체험자의 눈 위치와 시야가 실시간으로 보입니다(빔 프로젝터용, `renderer/tools/audience/`). 보드의 `~/gs_window/audience/`에 `audience_server.py`, `audience.html`, `scene_meta.json`, `scene_*_sh0.bin`(`phaseB/export_web.py` 출력)이 있어야 합니다.
+
 스크립트 원본은 `renderer/tools/run_demo.sh`입니다. 눈 위치 시험 송신은 `python3 send_eye_udp.py --host <보드 주소>`입니다.
 
 눈 위치를 네트워크로 받는 방법과 나머지 옵션은 `renderer/README.md`에 있습니다.

@@ -291,3 +291,11 @@ gsplat 쪽은 이제 SH를 직접 평가한다. `scene_full.ply`의 GL 영상과
   - 보드 시계는 NTP가 없어 실제와 4일 어긋나 있다. `t`로 지연을 재려면 같은 보드의 단조 시계를 쓰는 편이 낫다.
 - **quad 크기 비교**(보드 렌더, scene_100k_sh0, 눈 위치 5곳, `out/c2_board/extent_compare.json`): ±√5σ vs ±√8σ 40.1~41.2 dB, 평균 0.2~0.5/255 어두워짐, 10/255 이상 어두워진 픽셀 0.8~1.5 %(물체 윤곽과 검은 매트). gsplat 대비는 43.9~46.2 → 39.2~40.1 dB. 정지 영상에서는 거의 구별되지 않는다(`extent_center.jpg`, `extent_center_zoom.jpg`). 움직일 때의 차이는 모니터에서 육안 확인 필요(`./run_demo.sh ab`).
 - **실행 스크립트** `tools/run_demo.sh`(보드 `~/gs_window/renderer/run_demo.sh`): `demo`(기본, 궤적 반복) / `lr|fb|rise` / `udp` / `local` / `ab [초]` / `fps [프레임]`, 환경변수 `SCENE`, `QUAD`, `HUD`. 보드에서 각 모드 시험: fps·ab 정상, demo는 한 주기(30초)를 넘겨 1,830프레임 60 fps 후 SIGINT로 정상 종료, 없는 장면은 오류 메시지.
+
+## 2026-11-16 — 관람자 화면 (빔 프로젝터용)
+- 구성(사용자 결정): 보드 HDMI → 체험자용 모니터, 노트북 → 빔 프로젝터. 노트북은 브라우저만 쓴다.
+- `tools/audience/audience_server.py`(표준 라이브러리만): 렌더러의 `--stats-udp 127.0.0.1:47811`을 받아 눈 위치를 SSE(`/events`)로 중계하고, 페이지(`/`), 장면(`/scene_<이름>_sh0.bin`), 화면·눈 범위 정보(`/meta.json`)를 포트 8080으로 제공한다. 보드 `~/gs_window/audience/`.
+- `tools/audience/audience.html`: WebGL2로 맵을 바깥에서 본 그림 + 체험자 눈(주황), 창문 사각형(노랑), 시야 선(하늘색), 눈 범위 상자(회색), 최근 눈 궤적, 오른쪽 아래 "체험자가 보는 화면"(같은 off-axis 식으로 그린 작은 화면). 상태 표시: 추적 중 / 범위 끝 / 추적 끊김 / 렌더러 대기. 키: 1·2·3 시점, I 작은 화면, F 전체 화면. `?scene=300k`로 장면 선택. 외부 자원 없음(인터넷 불필요).
+- `run_demo.sh`가 렌더러에 `--stats-udp`를 붙이고 서버를 자동으로 띄운다(`AUDIENCE=0`으로 끔). 서버는 별도 세션(`setsid`)이라 데모를 Ctrl+C로 끝내도 남는다.
+- 확인: 데스크탑 headless Chrome(소프트웨어 렌더)으로 `http://10.42.0.1:8080/` 접속, 보드 렌더러(HDMI 출력 중, 60 fps)에서 오는 눈 위치가 화면에 반영됨(`out/c2_board/audience_view.png`, 캡처 도구 `tools/test/cdp_shot.py`). 보드 렌더러 fps는 서버를 켠 상태에서도 60 유지. 장면 다운로드 10만 개 2.4초.
+- 확인 못 한 것: 실제 노트북(Windows) 브라우저와 프로젝터에서의 속도·가독성. 데스크탑에서는 보드 → 데스크탑 UDP 직접 수신이 0개였다(원인 미확인, 방화벽 추정) — 그래서 노트북이 받는 쪽이 아니라 보드에 접속하는 쪽(HTTP)으로 설계했다.

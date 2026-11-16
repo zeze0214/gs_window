@@ -13,6 +13,7 @@
 #   SCENE=100k   50k | 100k | 200k | 300k                    (scene_<SCENE>_sh0.gsw)
 #   QUAD=small   small = +-sqrt(5) sigma (faster), full = +-sqrt(8) sigma
 #   HUD=0        1 shows fps / eye position on screen
+#   AUDIENCE=1   0 = do not start the audience view server (../audience/audience_server.py, port 8080)
 set -u
 cd "$(dirname "$0")" || exit 1
 export GSW_PLATFORM=egl          # the SDL path crashes in the Adreno driver; EGL + GBM + KMS works
@@ -25,10 +26,17 @@ scene_file="scene_${SCENE}_sh0.gsw"
 extent() { [ "$1" = full ] && echo 2.8284271247 || echo 2.2360679775; }
 hud() { [ "$HUD" = 1 ] && echo --hud || echo --no-hud; }
 
+# Audience view: a laptop on the same network opens http://<this board>:8080/ in a browser and sees the map
+# with the viewer's eye and view frustum. The server keeps running after the renderer stops.
+if [ "${AUDIENCE:-1}" = 1 ] && [ -f ../audience/audience_server.py ]; then
+    pgrep -f "audience_server[.]py" >/dev/null || (cd ../audience && setsid nohup python3 audience_server.py >audience.log 2>&1 < /dev/null &)   # own session: Ctrl+C on the demo must not stop it
+    for ip in $(hostname -I); do echo "audience view: http://$ip:8080/"; done
+fi
+
 run() {   # run <quad> <extra renderer options...>
     local q=$1; shift
     ./gs_window_renderer --scene "$scene_file" --shader-dir shaders --profile device_profile.yaml \
-        --fullscreen --fullscreen-mode-switch --extent "$(extent "$q")" "$(hud)" "$@" \
+        --fullscreen --fullscreen-mode-switch --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 "$@" \
         2> >(grep -v -E 'Branch|^$|Build Date|QUALCOMM build|Compiler Version|Build Config|Driver Path|Driver Version|Process Name|PFP:|Pre-rotation|MSM_GEM_NEW|GEM Handle' >&2)
 }
 

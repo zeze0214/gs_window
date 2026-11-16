@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>체험자 시점</title>
+<!-- Audience view: the Gaussian map seen from outside, with the viewer's eye, the window (monitor) and the
+     view frustum drawn live. Served by audience_server.py on the board; no external resources. -->
+<style>
+:root { --bg: #0c0e10; --panel: rgba(16, 20, 23, 0.82); --fg: #eef2f3; --muted: #9fb0b8; --eye: #ffb454; --win: #ffe08a; --bad: #ff6b5e; }
+html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); overflow: hidden;
+  font-family: "Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+.panel { position: fixed; left: 24px; top: 20px; background: var(--panel); border-radius: 6px; padding: 14px 18px; min-width: 250px; }
+.panel h1 { margin: 0 0 8px; font-size: 22px; font-weight: 600; }
+.state { font-size: 20px; font-weight: 600; margin-bottom: 6px; }
+.state.ok { color: #7fe0a0; } .state.warn { color: var(--eye); } .state.bad { color: var(--bad); }
+.num { font-family: ui-monospace, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; font-size: 15px; color: var(--muted); line-height: 1.6; white-space: pre; }
+.legend { position: fixed; left: 24px; bottom: 20px; background: var(--panel); border-radius: 6px; padding: 10px 16px; font-size: 15px; color: var(--muted); display: flex; gap: 18px; flex-wrap: wrap; }
+.sw { display: inline-block; width: 14px; height: 4px; vertical-align: middle; margin-right: 6px; }
+.inset-label { position: fixed; background: var(--panel); padding: 4px 10px; font-size: 15px; border-radius: 4px 4px 0 0; }
+.help { position: fixed; right: 24px; top: 20px; color: var(--muted); font-size: 13px; text-align: right; line-height: 1.6; }
+.msg { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 20px; color: var(--muted); text-align: center; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="panel">
+  <h1>체험자 시점</h1>
+  <div class="state bad" id="state">렌더러 대기 중</div>
+  <div class="num" id="num">–</div>
+</div>
+<div class="legend">
+  <span><span class="sw" style="background: var(--eye)"></span>체험자 눈</span>
+  <span><span class="sw" style="background: var(--win)"></span>창문(모니터)</span>
+  <span><span class="sw" style="background: #6fd6ff"></span>보이는 범위</span>
+  <span><span class="sw" style="background: #5c6b73"></span>눈이 움직일 수 있는 범위</span>
+</div>
+<div class="inset-label" id="insetLabel" hidden>체험자가 보는 화면</div>
+<div class="help">드래그: 회전 · 휠: 확대 · 오른쪽 드래그: 이동<br>1 옆에서 · 2 위에서 · 3 뒤에서 · I 작은 화면 · F 전체 화면</div>
+<div class="msg" id="msg">장면을 불러오는 중…</div>
+<script>
+(async () => {
+const canvas = document.getElementById('gl'), msg = document.getElementById('msg');
+const stateEl = document.getElementById('state'), numEl = document.getElementById('num'), insetLabel = document.getElementById('insetLabel');
+const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
+if (!gl) { msg.textContent = '이 브라우저는 WebGL2를 지원하지 않습니다.'; return; }
+
+// ---------------------------------------------------------------- shaders
+// Camera frame everywhere: x right, y down, z forward. u_pp is the principal-point offset in pixels (off-axis views).
+const SPLAT_VS = `#version 300 es
+precision highp float; precision highp int;
+uniform highp sampler2D u_tex;
+uniform mat3 u_R; uniform vec3 u_t; uniform vec2 u_focal; uniform vec2 u_viewport; uniform vec2 u_pp;
+in vec2 a_quad; in int a_index;
+out vec2 v_q; out vec4 v_color;
+void main() {
+  ivec2 uv = ivec2((a_index & 1023) * 4, a_index >> 10);
+  vec4 t0 = texelFetch(u_tex, uv, 0);
+  vec3 p = u_R * t0.xyz + u_t;
+  if (p.z < 0.05) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+  vec4 t1 = texelFetch(u_tex, uv + ivec2(1, 0), 0);
+  vec4 t2 = texelFetch(u_tex, uv + ivec2(2, 0), 0);
+  vec4 t3 = texelFetch(u_tex, uv + ivec2(3, 0), 0);
+  mat3 S = mat3(t1.x, t1.y, t1.z, t1.y, t1.w, t2.x, t1.z, t2.x, t2.y);
+  float iz = 1.0 / p.z;
+  vec3 j0 = vec3(u_focal.x * iz, 0.0, -u_focal.x * p.x * iz * iz);
+  vec3 j1 = vec3(0.0, u_focal.y * iz, -u_focal.y * p.y * iz * iz);
+  vec3 a0 = j0 * u_R, a1 = j1 * u_R;
+  vec3 s0 = S * a0, s1 = S * a1;
+  float a = dot(a0, s0) + 0.3, b = dot(a0, s1), c = dot(a1, s1) + 0.3;
+  float mid = 0.5 * (a + c), rad = length(vec2(0.5 * (a - c), b));
+  float l1 = mid + rad, l2 = max(mid - rad, 0.05);
+  vec2 e1 = normalize(vec2(b, l1 - a) + vec2(1e-12, 0.0));
+  vec2 ax1 = min(sqrt(2.0 * l1), 1024.0) * e1;
+  vec2 ax2 = min(sqrt(2.0 * l2), 1024.0) * vec2(e1.y, -e1.x);
+  vec2 px = vec2(u_focal.x * p.x * iz, u_focal.y * p.y * iz) + u_pp + a_quad.x * ax1 + a_quad.y * ax2;
+  gl_Position = vec4(px.x * 2.0 / u_viewport.x, -px.y * 2.0 / u_viewport.y, 0.0, 1.0);
+  v_q = a_quad; v_color = vec4(t3.rgb, t0.w);
+}`;
+const SPLAT_FS = `#version 300 es
+precision highp float;
+in vec2 v_q; in vec4 v_color; out vec4 o;
+void main() {
+  float A = -dot(v_q, v_q);
+  if (A < -4.0) discard;
+  float al = exp(A) * v_color.a;
+  o = vec4(v_color.rgb * al, al);
+}`;
+// Overlay lines / triangles in map coordinates. w = depth, so the GPU clips at the camera plane.
+const LINE_VS = `#version 300 es
+precision highp float;
+uniform mat3 u_R; uniform vec3 u_t; uniform vec2 u_focal; uniform vec2 u_viewport; uniform vec2 u_pp; uniform vec2 u_off;
+in vec3 a_pos; in vec4 a_color; out vec4 v_color;
+void main() {
+  vec3 p = u_R * a_pos + u_t;
+  vec2 px = u_focal * p.xy + (u_pp + u_off) * p.z;
+  gl_Position = vec4(px.x * 2.0 / u_viewport.x, -px.y * 2.0 / u_viewport.y, 0.0, p.z);
+  v_color = a_color;
+}`;
+const LINE_FS = `#version 300 es
+precision highp float;
+in vec4 v_color; out vec4 o;
+void main() { o = vec4(v_color.rgb * v_color.a, v_color.a); }`;
+
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+  return { p, u };
+}
+const splat = program(SPLAT_VS, SPLAT_FS), line = program(LINE_VS, LINE_FS);
+
+// ---------------------------------------------------------------- scene data
+let meta;
+try { meta = await (await fetch('meta.json')).json(); }
+catch (e) { msg.textContent = '보드에서 장면 정보를 받지 못했습니다. audience_server.py가 실행 중인지 확인하세요.'; return; }
+const want = new URLSearchParams(location.search).get('scene');
+const sceneName = meta.scenes.includes(want) ? want : (meta.scenes.includes('100k') ? '100k' : meta.scenes[0]);
+let buf;
+try {
+  const r = await fetch('scene_' + sceneName + '_sh0.bin');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  buf = await r.arrayBuffer();
+} catch (e) { msg.textContent = '장면 파일(scene_' + sceneName + '_sh0.bin)을 받지 못했습니다: ' + e.message; return; }
+
+const N = buf.byteLength / 32;
+const pos = new Float32Array(N * 3);
+{
+  const f = new Float32Array(buf), u = new Uint8Array(buf);
+  const rows = Math.ceil(N / 1024), data = new Float32Array(rows * 4096 * 4);
+  for (let i = 0; i < N; i++) {
+    const x = f[i * 8], y = f[i * 8 + 1], z = f[i * 8 + 2], sx = f[i * 8 + 3], sy = f[i * 8 + 4], sz = f[i * 8 + 5], b = i * 32;
+    let qw = (u[b + 28] - 127.5) / 127.5, qx = (u[b + 29] - 127.5) / 127.5, qy = (u[b + 30] - 127.5) / 127.5, qz = (u[b + 31] - 127.5) / 127.5;
+    const qn = 1 / Math.hypot(qw, qx, qy, qz); qw *= qn; qx *= qn; qy *= qn; qz *= qn;
+    const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qw * qz), r02 = 2 * (qx * qz + qw * qy);
+    const r10 = 2 * (qx * qy + qw * qz), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qw * qx);
+    const r20 = 2 * (qx * qz - qw * qy), r21 = 2 * (qy * qz + qw * qx), r22 = 1 - 2 * (qx * qx + qy * qy);
+    const a = sx * sx, c = sy * sy, d = sz * sz, o = i * 16;
+    data[o] = x; data[o + 1] = y; data[o + 2] = z; data[o + 3] = u[b + 27] / 255;
+    data[o + 4] = r00 * r00 * a + r01 * r01 * c + r02 * r02 * d;
+    data[o + 5] = r00 * r10 * a + r01 * r11 * c + r02 * r12 * d;
+    data[o + 6] = r00 * r20 * a + r01 * r21 * c + r02 * r22 * d;
+    data[o + 7] = r10 * r10 * a + r11 * r11 * c + r12 * r12 * d;
+    data[o + 8] = r10 * r20 * a + r11 * r21 * c + r12 * r22 * d;
+    data[o + 9] = r20 * r20 * a + r21 * r21 * c + r22 * r22 * d;
+    data[o + 12] = u[b + 24] / 255; data[o + 13] = u[b + 25] / 255; data[o + 14] = u[b + 26] / 255;
+    pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z;
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4096, rows, 0, gl.RGBA, gl.FLOAT, data);
+}
+msg.hidden = true;
+
+// Screen (window) geometry in the map frame.
+const S = meta.screen, C = S.center, RT = S.right, UP = S.up, NV = S.normal;      // NV points towards the viewer
+const FW = [-NV[0], -NV[1], -NV[2]];                                                // into the scene
+const hw = S.width_m / 2, hh = S.height_m / 2;
+const add = (a, b, k) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+const corner = (sx, sy) => add(add(C, RT, sx * hw), UP, sy * hh);
+const CORNERS = [corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)];
+
+// ---------------------------------------------------------------- splat geometry: two orders
+const quadBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-2, -2, 2, -2, 2, 2, -2, 2]), gl.STATIC_DRAW);
+function splatVao(buffer) {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const aq = gl.getAttribLocation(splat.p, 'a_quad'), ai = gl.getAttribLocation(splat.p, 'a_index');
+  gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf); gl.enableVertexAttribArray(aq); gl.vertexAttribPointer(aq, 2, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.enableVertexAttribArray(ai); gl.vertexAttribIPointer(ai, 1, gl.INT, 0, 0); gl.vertexAttribDivisor(ai, 1);
+  return vao;
+}
+const counts = new Uint32Array(65536), depth = new Float32Array(N);
+function backToFront(dir, origin, out) {   // 16-bit counting sort, farthest first
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < N; i++) {
+    const d = (pos[i * 3] - origin[0]) * dir[0] + (pos[i * 3 + 1] - origin[1]) * dir[1] + (pos[i * 3 + 2] - origin[2]) * dir[2];
+    depth[i] = d; if (d < lo) lo = d; if (d > hi) hi = d;
+  }
+  const k = 65535 / Math.max(hi - lo, 1e-9);
+  counts.fill(0);
+  for (let i = 0; i < N; i++) counts[((hi - depth[i]) * k) | 0]++;
+  let s = 0;
+  for (let i = 0; i < 65536; i++) { const c = counts[i]; counts[i] = s; s += c; }
+  for (let i = 0; i < N; i++) out[counts[((hi - depth[i]) * k) | 0]++] = i;
+}
+const orderMain = new Int32Array(N), orderInset = new Int32Array(N);
+const bufMain = gl.createBuffer(), bufInset = gl.createBuffer();
+const vaoMain = splatVao(bufMain), vaoInset = splatVao(bufInset);
+// The viewer's window view never rotates, so its depth order (along the screen normal) is fixed: sort once.
+backToFront(FW, C, orderInset);
+gl.bindBuffer(gl.ARRAY_BUFFER, bufInset); gl.bufferData(gl.ARRAY_BUFFER, orderInset, gl.STATIC_DRAW);
+
+// ---------------------------------------------------------------- overlay geometry
+const lineVao = gl.createVertexArray(), lineBuf = gl.createBuffer();
+gl.bindVertexArray(lineVao); gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+{
+  const ap = gl.getAttribLocation(line.p, 'a_pos'), ac = gl.getAttribLocation(line.p, 'a_color');
+  gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 28, 0);
+  gl.enableVertexAttribArray(ac); gl.vertexAttribPointer(ac, 4, gl.FLOAT, false, 28, 12);
+}
+gl.bindVertexArray(null);
+const TRAIL = 120, trail = [];
+const COL = { eye: [1.0, 0.71, 0.33], win: [1.0, 0.88, 0.54], fr: [0.44, 0.84, 1.0], vol: [0.36, 0.42, 0.45], bad: [1.0, 0.42, 0.37] };
+function buildOverlay(eye, live, tracking) {
+  const L = [], T = [];   // line vertices, triangle vertices: x y z r g b a
+  const seg = (a, b, c, al, al2) => { L.push(a[0], a[1], a[2], c[0], c[1], c[2], al, b[0], b[1], b[2], c[0], c[1], c[2], al2 === undefined ? al : al2); };
+  const tri = (a, b, c, col, al) => { for (const p of [a, b, c]) T.push(p[0], p[1], p[2], col[0], col[1], col[2], al); };
+  const eyeCol = !live ? COL.vol : (tracking ? COL.eye : COL.bad), frCol = !live ? COL.vol : (tracking ? COL.fr : COL.bad);
+  // window rectangle
+  for (let i = 0; i < 4; i++) seg(CORNERS[i], CORNERS[(i + 1) % 4], COL.win, 1.0);
+  tri(CORNERS[0], CORNERS[1], CORNERS[2], COL.win, 0.10); tri(CORNERS[0], CORNERS[2], CORNERS[3], COL.win, 0.10);
+  // eye-volume box (where the eye may move)
+  const lo = meta.eye_volume_max.min, hi = meta.eye_volume_max.max;
+  const bx = (i) => [i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]];
+  for (const [a, b] of [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]) seg(bx(a), bx(b), COL.vol, 0.7);
+  // frustum: eye -> window corners (solid), continued into the scene (fading), translucent sides in front of the window
+  const dEye = Math.max(0.05, (eye[0] - C[0]) * NV[0] + (eye[1] - C[1]) * NV[1] + (eye[2] - C[2]) * NV[2]);
+  const reach = (meta.crop_box.max[1] - meta.crop_box.min[1]) * 1.05;        // how far behind the window the lines go
+  const far = CORNERS.map(c => add(c, [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]], reach / dEye));
+  for (let i = 0; i < 4; i++) {
+    seg(eye, CORNERS[i], frCol, 0.95);
+    seg(CORNERS[i], far[i], frCol, 0.75, 0.15);
+    seg(far[i], far[(i + 1) % 4], frCol, 0.2);
+    tri(eye, CORNERS[i], CORNERS[(i + 1) % 4], frCol, 0.07);
+  }
+  // eye marker: small octahedron, and a drop line to the desk plane for depth reading
+  const r = 0.022, ax = [[r, 0, 0], [-r, 0, 0], [0, r, 0], [0, -r, 0], [0, 0, r], [0, 0, -r]].map(o => [eye[0] + o[0], eye[1] + o[1], eye[2] + o[2]]);
+  for (const [a, b] of [[0, 2], [0, 3], [1, 2], [1, 3], [0, 4], [0, 5], [1, 4], [1, 5], [2, 4], [2, 5], [3, 4], [3, 5]]) seg(ax[a], ax[b], eyeCol, 1.0);
+  for (const [a, b, c] of [[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]]) tri(ax[a], ax[b], ax[c], eyeCol, 0.55);
+  seg(eye, [eye[0], eye[1], 0], eyeCol, 0.45, 0.1);
+  // recent path of the eye
+  for (let i = 1; i < trail.length; i++) seg(trail[i - 1], trail[i], eyeCol, 0.6 * (i - 1) / trail.length, 0.6 * i / trail.length);
+  return { L: new Float32Array(L), T: new Float32Array(T) };
+}
+
+// ---------------------------------------------------------------- cameras
+const VIEWS = {   // third-person presets in the map frame (+z up, +y away from the viewer)
+  side: { target: add(C, FW, 0.12), eye: [C[0] + 1.05, C[1] - 1.15, C[2] + 0.62] },
+  top: { target: add(C, FW, 0.05), eye: [C[0], C[1] - 0.35, C[2] + 1.9] },
+  behind: { target: add(C, FW, 0.25), eye: [C[0] - 0.25, C[1] - 1.55, C[2] + 0.55] },
+};
+const cam = { target: [0, 0, 0], yaw: 0, pitch: 0, dist: 1 };
+let dirty = true, sorted = null;
+function setView(v) {
+  const d = [v.eye[0] - v.target[0], v.eye[1] - v.target[1], v.eye[2] - v.target[2]];
+  cam.target = v.target.slice(); cam.dist = Math.hypot(...d); cam.yaw = Math.atan2(d[1], d[0]); cam.pitch = Math.asin(d[2] / cam.dist); dirty = true;
+}
+function orbitPose() {
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const P = [cam.target[0] + cam.dist * cp * Math.cos(cam.yaw), cam.target[1] + cam.dist * cp * Math.sin(cam.yaw), cam.target[2] + cam.dist * sp];
+  const f = [(cam.target[0] - P[0]) / cam.dist, (cam.target[1] - P[1]) / cam.dist, (cam.target[2] - P[2]) / cam.dist];
+  let r = [f[1], -f[0], 0]; const rn = Math.hypot(r[0], r[1]) || 1; r = [r[0] / rn, r[1] / rn, 0];
+  const d = [f[1] * r[2] - f[2] * r[1], f[2] * r[0] - f[0] * r[2], f[0] * r[1] - f[1] * r[0]];
+  return { P, r, d, f };
+}
+function setCamera(prog, r, d, f, P, focal, w, h, pp) {
+  gl.uniformMatrix3fv(prog.u.u_R, false, [r[0], d[0], f[0], r[1], d[1], f[1], r[2], d[2], f[2]]);
+  gl.uniform3f(prog.u.u_t, -(r[0] * P[0] + r[1] * P[1] + r[2] * P[2]), -(d[0] * P[0] + d[1] * P[1] + d[2] * P[2]), -(f[0] * P[0] + f[1] * P[1] + f[2] * P[2]));
+  gl.uniform2f(prog.u.u_focal, focal, focal); gl.uniform2f(prog.u.u_viewport, w, h); gl.uniform2f(prog.u.u_pp, pp[0], pp[1]);
+}
+
+// ---------------------------------------------------------------- live eye
+const vs = meta.eye_volume_max_screen;
+const restScreen = [0, (vs.min[1] + vs.max[1]) / 2 * 0.6, (vs.min[2] + vs.max[2]) / 2];
+const toMap = (s) => add(add(add(C, RT, s[0]), UP, s[1]), NV, s[2]);
+let eye = toMap(restScreen), eyeS = restScreen, tracking = false, limited = false, fps = 0, lastMsg = 0, gauss = 0;
+function connect() {
+  const es = new EventSource('events');
+  es.onmessage = (ev) => {
+    const d = JSON.parse(ev.data);
+    if (!d.eye) return;
+    eye = d.eye; eyeS = d.eye_s; tracking = d.tracking; limited = d.limited; fps = d.fps; gauss = d.gaussians; lastMsg = performance.now();
+    const t = trail[trail.length - 1];
+    if (!t || Math.hypot(t[0] - eye[0], t[1] - eye[1], t[2] - eye[2]) > 0.002) { trail.push(eye); if (trail.length > TRAIL) trail.shift(); }
+    dirty = true;
+  };
+}
+connect();
+
+// ---------------------------------------------------------------- drawing
+let showInset = true;
+gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+function drawSplats(vao) {
+  gl.useProgram(splat.p); gl.bindVertexArray(vao);
+  gl.drawArraysInstanced(gl.TRIANGLE_FAN, 0, 4, N);
+}
+function frame() {
+  requestAnimationFrame(frame);
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const W = Math.max(1, Math.round(canvas.clientWidth * dpr)), H = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; dirty = true; }
+  const live = performance.now() - lastMsg < 1000 && lastMsg > 0;
+  const stateKey = live ? (tracking ? (limited ? 'limit' : 'ok') : 'lost') : 'idle';
+  if (stateKey !== frame.state) { frame.state = stateKey; dirty = true; }
+  if (!dirty) return;
+  dirty = false;
+
+  // ---- main (third-person) view
+  const { P, r, d, f } = orbitPose();
+  if (!sorted || sorted[0] * f[0] + sorted[1] * f[1] + sorted[2] * f[2] < 0.9995 || Math.hypot(sorted[3] - P[0], sorted[4] - P[1], sorted[5] - P[2]) > 0.01) {
+    backToFront(f, P, orderMain);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufMain); gl.bufferData(gl.ARRAY_BUFFER, orderMain, gl.DYNAMIC_DRAW);
+    sorted = [f[0], f[1], f[2], P[0], P[1], P[2]];
+  }
+  gl.disable(gl.SCISSOR_TEST);
+  gl.viewport(0, 0, W, H); gl.clearColor(0.047, 0.055, 0.063, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  const focal = 0.5 * Math.min(W, H * 1.6) / Math.tan(0.5 * 50 * Math.PI / 180);
+  gl.useProgram(splat.p); setCamera(splat, r, d, f, P, focal, W, H, [0, 0]); drawSplats(vaoMain);
+  const ov = buildOverlay(eye, live, tracking);
+  gl.useProgram(line.p); setCamera(line, r, d, f, P, focal, W, H, [0, 0]);
+  gl.bindVertexArray(lineVao); gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+  gl.uniform2f(line.u.u_off, 0, 0);
+  gl.bufferData(gl.ARRAY_BUFFER, ov.T, gl.DYNAMIC_DRAW); gl.drawArrays(gl.TRIANGLES, 0, ov.T.length / 7);
+  gl.bufferData(gl.ARRAY_BUFFER, ov.L, gl.DYNAMIC_DRAW);
+  const th = 1.1 * dpr;   // lines are 1 px in WebGL: draw them five times with small offsets to make them readable on a projector
+  for (const o of [[0, 0], [th, 0], [-th, 0], [0, th], [0, -th]]) { gl.uniform2f(line.u.u_off, o[0], o[1]); gl.drawArrays(gl.LINES, 0, ov.L.length / 7); }
+
+  // ---- inset: what the viewer sees (off-axis window view from the eye)
+  const iw = Math.round(W * 0.30), ih = Math.round(iw * S.height_m / S.width_m), m = Math.round(20 * dpr);
+  const ix = W - iw - m, iy = m;
+  insetLabel.hidden = !showInset;
+  if (showInset) {
+    insetLabel.style.left = (ix / dpr) + 'px'; insetLabel.style.bottom = ((iy + ih) / dpr) + 'px';
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(ix - 2, iy - 2, iw + 4, ih + 4); gl.clearColor(0.93, 0.95, 0.95, 1); gl.clear(gl.COLOR_BUFFER_BIT);   // frame
+    gl.scissor(ix, iy, iw, ih); gl.viewport(ix, iy, iw, ih); gl.clearColor(0.02, 0.025, 0.03, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    const dz = Math.max(0.05, eyeS[2]);
+    const down = [-UP[0], -UP[1], -UP[2]];
+    gl.useProgram(splat.p);
+    setCamera(splat, RT, down, FW, toMap(eyeS), dz * iw / S.width_m, iw, ih, [eyeS[0] * iw / S.width_m, -eyeS[1] * ih / S.height_m]);
+    drawSplats(vaoInset);
+    gl.disable(gl.SCISSOR_TEST);
+  }
+  gl.bindVertexArray(null);
+
+  stateEl.className = 'state ' + ({ ok: 'ok', limit: 'warn', lost: 'bad', idle: 'bad' })[stateKey];
+  stateEl.textContent = ({ ok: '추적 중', limit: '추적 중 · 범위 끝에 닿음', lost: '추적 끊김 · 마지막 위치 유지', idle: '렌더러 대기 중' })[stateKey];
+  const cm = (v) => (v * 100).toFixed(1).padStart(6);
+  numEl.textContent = live
+    ? '좌우 ' + cm(eyeS[0]) + ' cm\n높이 ' + cm(eyeS[1]) + ' cm\n거리 ' + cm(eyeS[2]) + ' cm\n보드 ' + fps.toFixed(0).padStart(3) + ' fps · ' + (gauss / 1e4).toFixed(0) + '만 개'
+    : '보드에서 눈 위치가 오지 않습니다';
+}
+
+// ---------------------------------------------------------------- input
+const pts = new Map();
+function pan(dx, dy) { const { r, d } = orbitPose(), k = cam.dist / canvas.clientHeight * 1.1; for (let i = 0; i < 3; i++) cam.target[i] += (-dx * r[i] - dy * d[i]) * k; }
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY, b: e.button, s: e.shiftKey }); });
+canvas.addEventListener('pointerup', e => pts.delete(e.pointerId));
+canvas.addEventListener('pointercancel', e => pts.delete(e.pointerId));
+canvas.addEventListener('pointermove', e => {
+  const p = pts.get(e.pointerId); if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+  if (p.b === 2 || p.s) pan(dx, dy);
+  else { cam.yaw -= dx * 0.005; cam.pitch = Math.max(-0.1, Math.min(1.5, cam.pitch + dy * 0.005)); }
+  dirty = true;
+});
+canvas.addEventListener('wheel', e => { e.preventDefault(); cam.dist = Math.max(0.3, Math.min(8, cam.dist * Math.exp(e.deltaY * 0.001))); dirty = true; }, { passive: false });
+window.addEventListener('keydown', e => {
+  if (e.key === '1') setView(VIEWS.side); else if (e.key === '2') setView(VIEWS.top); else if (e.key === '3') setView(VIEWS.behind);
+  else if (e.key === 'i' || e.key === 'I') { showInset = !showInset; dirty = true; }
+  else if (e.key === 'f' || e.key === 'F') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); }
+});
+window.addEventListener('resize', () => { dirty = true; });
+const hash = location.hash.slice(1);
+setView(VIEWS[hash] || VIEWS.side);
+requestAnimationFrame(frame);
+})().catch(e => { document.getElementById('msg').hidden = false; document.getElementById('msg').textContent = '오류: ' + e.message; });
+</script>
+</body>
+</html>
