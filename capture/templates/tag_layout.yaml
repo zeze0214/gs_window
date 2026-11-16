@@ -1,0 +1,83 @@
+# Tag layout for one capture session (fill in with MEASURED values on site).
+# Coordinate frame (shared with Phase B):
+#   origin = center of tag ID 0, +x = ID0 -> ID1, +z = table normal (up),
+#   +y = z cross x (away from the viewer, into the scene). Units in this file: mm.
+# Tag face is z = 0; the desk surface is z = -board_thickness_mm.
+
+session: ""                # e.g. 2026-11-13_classroom
+measured_by: ""
+measured_at: ""            # ISO date/time
+
+tag_family: tag36h11
+tag_ids: [0, 1, 2, 3]
+tag_orientation: "printed top edge (opposite the label) faces +y (back of desk); edges parallel to desk edges"
+
+# Which printout was used. Never mix tags from different generators: the pattern
+# orientation relative to the page differs between generators.
+print_source: "user PDF, label 'AprilTag tag36h11 ID n / Tag size (outer edge of black border) = 150.0 mm / page n/4'"
+# Verified 2026-11-13 with the D455 (all 4 sheets, label down / page top up):
+# OpenCV aruco DICT_APRILTAG_36h11 corner0 is at the tag's FRONT-RIGHT (+x, -y) corner.
+# OpenCV corners run clockwise as seen from above, so in tag-local offsets (edge e):
+detector_corner_convention:
+  detector: "opencv aruco DICT_APRILTAG_36h11"
+  corner0: [+0.5, -0.5]   # front-right   (multiply by edge length)
+  corner1: [-0.5, -0.5]   # front-left
+  corner2: [-0.5, +0.5]   # back-left
+  corner3: [+0.5, +0.5]   # back-right
+
+# --- desk -------------------------------------------------------------------
+desk:
+  width_mm: null           # left-right
+  depth_mm: null           # front-back
+  front_row_offset_mm: null   # front edge of desk -> center of ID0/ID1 (default 100)
+  seat_centerline_x_m: 0.35   # participant seat center line in tag frame (default layout)
+
+# --- tags -------------------------------------------------------------------
+board_thickness_mm: null   # foam board (+ paper) thickness under every tag
+
+# Outer black border edge, measured on each printed tag (nominal 150.0)
+tag_edge_mm:
+  0: null
+  1: null
+  2: null
+  3: null
+
+print_scale_check:
+  scale_bar_100mm_measured: null   # the 100 mm bar on the printout
+
+# Nominal layout actually used (centers in the tag frame). Default 700 x 500 mm;
+# reduce for a small desk: depth spacing = desk_depth - 200.
+nominal_centers_mm:
+  0: [0, 0]
+  1: [700, 0]
+  2: [700, 500]
+  3: [0, 500]
+
+# Center-to-center distances, measured corner-to-corner (same corner of both tags).
+measured_distances_mm:
+  d01: null    # nominal 700
+  d12: null    # nominal 500
+  d23: null    # nominal 700
+  d30: null    # nominal 500
+  d02: null    # diagonal, nominal ~860.2
+  d13: null    # diagonal, nominal ~860.2 ; |d02 - d13| should be <= 3 mm
+
+# --- scene ------------------------------------------------------------------
+# Objects must lie fully inside x in [0.10, 0.60] m, y in [0.10, 0.40] m.
+scene_objects:
+  - name: ""           # e.g. rubiks_cube
+    x_m: null
+    y_m: null
+    height_cm: null
+    hidden: false      # true if hidden behind another object from the seat
+    layer: ""          # front / hidden / middle / back
+
+floor_cover: ""        # patterned cloth / newspaper
+backdrop: ""           # plain backdrop behind back tags (y >= ~0.62 m), height >= 50 cm
+
+# --- photos (in this session folder) ----------------------------------------
+photos:
+  front: layout_photo_front.jpg
+  top: layout_photo_top.jpg
+
+notes: ""

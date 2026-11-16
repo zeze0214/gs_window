@@ -1,0 +1,67 @@
+# gs_window: 모니터를 창문으로
+
+D455로 찍은 탁상 장면을 3DGS 맵으로 만들고(Phase B), Rubik Pi 3에서 머리 위치에 맞춰 off-axis로 렌더합니다(Phase C). 진행 기록은 `LOG.md`와 `renderer/LOG.md`, 결과 설명은 `out/2026-11-13_classroom/README.md`에 있습니다.
+
+## 저장소에 있는 것과 없는 것
+
+| 폴더 | 내용 | 저장소 |
+|---|---|---|
+| `phaseB/` | 맵을 만드는 Python 코드 (SfM, 정렬, 학습, 변형, 평가, 내보내기) | 포함 |
+| `renderer/` | 렌더러 소스(C++17, OpenGL ES 3.0), 셰이더, `pack.py`, 교차 빌드 설정 | 포함 |
+| `capture/` | 촬영 도구 (Phase A) | 포함 |
+| `tools/` | 보드 시리얼 콘솔, 노션 업로드 스크립트 | 포함 |
+| `out/<세션>/` | 설명 문서와 `scene_meta.json`, 평가 표만 포함. PLY는 제외 | 일부 |
+| `data/`, `work/`, `cache/`, `.venv/` | 원본 bag, 중간 산출물, 로컬 도구 | 제외 |
+
+맵 파일(`scene_*.ply`), 보드용 장면(`*.gsw`), 교차 빌드 docker 이미지는 용량이 커서 외장하드의 `gs_window/handoff_2026-11-16/`에 따로 둡니다.
+
+## 다른 PC에서 쓰기
+
+### 보드용 렌더러 빌드 (docker만 있으면 됨)
+
+```bash
+# 이미지: 외장하드의 gswin-cross.tar를 불러오거나, 인터넷이 되면 새로 만든다
+docker load -i gswin-cross.tar            # 또는: docker build -t gswin-cross:22.04 renderer/cross
+
+cd renderer
+docker run --rm -u $(id -u):$(id -g) -v "$PWD":/src -w /src gswin-cross:22.04 bash -c \
+  'cmake -S . -B build_arm64 -DCMAKE_TOOLCHAIN_FILE=/src/cross/toolchain-aarch64.cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_arm64 -j 8'
+```
+
+Windows PowerShell에서는 `-u $(id -u):$(id -g)`를 빼고 `-v "${PWD}:/src"`로 씁니다(Windows에서는 실행해 보지 않았습니다). 결과물은 `renderer/build_arm64/gs_window_renderer`입니다.
+
+### 맵을 보드용 장면 파일로 바꾸기 (Python + numpy, plyfile, pyyaml)
+
+```bash
+python renderer/pack.py --ply scene_100k_sh0.ply --meta scene_meta.json \
+    --profile renderer/device_profile.yaml --out scene_100k_sh0.gsw
+```
+
+### 보드에서 실행
+
+보드의 `~/gs_window/renderer/`에 실행 파일, `shaders/`, `device_profile.yaml`, `*.gsw`를 둡니다. 보드에서는 `GSW_PLATFORM=egl`이 필요합니다(SDL 경로는 Adreno 드라이버에서 죽습니다). 화면 관리자(weston) 없이 HDMI에 직접 출력하므로 키보드 입력은 없고, Ctrl+C로 끝냅니다.
+
+```bash
+cd ~/gs_window/renderer && export GSW_PLATFORM=egl
+# HDMI 1280x720@60 직접 출력, 정해진 눈 궤적, 작은 quad (10만 개에서 60 fps)
+./gs_window_renderer --scene scene_100k_sh0.gsw --shader-dir shaders --profile device_profile.yaml \
+    --fullscreen --fullscreen-mode-switch --trajectory bench --extent 2.2360679775
+# 화면 없이 속도만 재기
+./gs_window_renderer --scene scene_100k_sh0.gsw --shader-dir shaders --profile device_profile.yaml --bench 300
+```
+
+눈 위치를 네트워크로 받는 방법과 나머지 옵션은 `renderer/README.md`에 있습니다.
+
+### PC 화면에서 렌더러 실행 (Linux)
+
+`cmake`, C++17 컴파일러, `libsdl2-dev`, `libgles-dev`가 필요합니다. 빌드와 실행은 `renderer/README.md`를 따릅니다.
+
+### 맵을 처음부터 다시 만들기
+
+NVIDIA GPU가 있는 Linux가 필요합니다. Python 3.12 가상환경에 `requirements-phaseB.lock.txt`의 패키지를 설치합니다(torch 2.7.0+cu128, gsplat 1.5.3, pycolmap 4.2.1). gsplat은 처음 실행할 때 CUDA 12.8 컴파일러로 확장 모듈을 빌드합니다. `env.sh`의 경로는 원래 데스크탑 기준이므로 새 PC에 맞게 고쳐야 합니다. 실행 순서는 `out/2026-11-13_classroom/README.md`의 "다시 만들기"에 있습니다.
+
+## 보드 접속 (원래 데스크탑 기준)
+
+- 보드가 Wi-Fi 핫스팟 `gswin-board`를 엽니다(보드 주소 10.42.0.1). PC가 거기에 붙고 자기 SSH 공개키를 보드의 `~/.ssh/authorized_keys`에 등록하면 `ssh ubuntu@10.42.0.1`로 들어갑니다.
+- 디버그 UART(CH343, 115200)는 `tools/board_serial.sh`로 읽습니다.
+- 보드가 응급 모드로 켜지면 콘솔에서 `udevadm trigger --action=change /dev/sda2; systemctl default`를 실행합니다.

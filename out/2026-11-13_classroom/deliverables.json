@@ -1,0 +1,200 @@
+[
+ {
+  "file": "baseline.ply",
+  "from_variant": "baseline",
+  "gaussians": 503144,
+  "sh_degree": 3,
+  "floor": "included",
+  "with_object_id": 384126,
+  "mb": 125.3
+ },
+ {
+  "file": "baseline_nofloor.ply",
+  "from_variant": "baseline",
+  "gaussians": 397537,
+  "sh_degree": 3,
+  "floor": "removed below z = 0.005 m",
+  "with_object_id": 382819,
+  "mb": 99.0
+ },
+ {
+  "file": "scene_300k.ply",
+  "from_variant": "vv_300k_ft",
+  "gaussians": 300000,
+  "sh_degree": 3,
+  "floor": "included",
+  "with_object_id": 241208,
+  "mb": 74.7
+ },
+ {
+  "file": "scene_300k_nofloor.ply",
+  "from_variant": "vv_300k_ft",
+  "gaussians": 251001,
+  "sh_degree": 3,
+  "floor": "removed below z = 0.005 m",
+  "with_object_id": 240492,
+  "mb": 62.5
+ },
+ {
+  "file": "scene_300k_sh1.ply",
+  "from_variant": "vv_300k_sh1_ft",
+  "gaussians": 300000,
+  "sh_degree": 1,
+  "floor": "included",
+  "with_object_id": 241229,
+  "mb": 31.5
+ },
+ {
+  "file": "scene_300k_sh1_nofloor.ply",
+  "from_variant": "vv_300k_sh1_ft",
+  "gaussians": 251071,
+  "sh_degree": 1,
+  "floor": "removed below z = 0.005 m",
+  "with_object_id": 240532,
+  "mb": 26.4
+ },
+ {
+  "file": "scene_300k_sh0.ply",
+  "from_variant": "vv_300k_sh0_ft",
+  "gaussians": 300000,
+  "sh_degree": 0,
+  "floor": "included",
+  "with_object_id": 241233,
+  "mb": 20.7
+ },
+ {
+  "file": "scene_200k.ply",
+  "from_variant": "vv_200k_ft",
+  "gaussians": 200000,
+  "sh_degree": 3,
+  "floor": "included",
+  "with_object_id": 159377,
+  "mb": 49.8
+ },
+ {
+  "file": "scene_200k_nofloor.ply",
+  "from_variant": "vv_200k_ft",
+  "gaussians": 167363,
+  "sh_degree": 3,
+  "floor": "removed below z = 0.005 m",
+  "with_object_id": 158896,
+  "mb": 41.7
+ },
+ {
+  "file": "scene_200k_sh1.ply",
+  "from_variant": "vv_200k_sh1_ft",
+  "gaussians": 200000,
+  "sh_degree": 1,
+  "floor": "included",
+  "with_object_id": 159403,
+  "mb": 21.0
+ },
+ {
+  "file": "scene_200k_sh1_nofloor.ply",
+  "from_variant": "vv_200k_sh1_ft",
+  "gaussians": 167383,
+  "sh_degree": 1,
+  "floor": "removed below z = 0.005 m",
+  "with_object_id": 158927,
+  "mb": 17.6
+ },
+ {
+  "file": "scene_200k_sh0.ply",
+  "from_variant": "vv_200k_sh0_ft",
+  "gaussians": 200000,
+  "sh_degree": 0,
+  "floor": "included",
+  "with_object_id": 159402,
+  "mb": 13.8
+ },
+ {
+  "file": "scene_100k.ply",
+  "from_variant": "vv_100k_ft",
+  "gaussians": 100000,
+  "sh_degree": 3,
+  "floor": "included",
+  "with_object_id": 75758,
+  "mb": 24.9
+ },
+ {
+  "file": "scene_100k_nofloor.ply",
+  "from_variant": "vv_100k_ft",
+  "gaussians": 81518,
+  "sh_degree": 3,
+  "floor": "removed below z = 0.005 m",
+  "with_object_id": 75505,
+  "mb": 20.3
+ },
+ {
+  "file": "scene_100k_sh1.ply",
+  "from_variant": "vv_100k_sh1_ft",
+  "gaussians": 100000,
+  "sh_degree": 1,
+  "floor": "included",
+  "with_object_id": 75753,
+  "mb": 10.5
+ },
+ {
+  "file": "scene_100k_sh1_nofloor.ply",
+  "from_variant": "vv_100k_sh1_ft",
+  "gaussians": 81526,
+  "sh_degree": 1,
+  "floor": "removed below z = 0.005 m",
+  "with_object_id": 75505,
+  "mb": 8.6
+ },
+ {
+  "file": "scene_100k_sh0.ply",
+  "from_variant": "vv_100k_sh0_ft",
+  "gaussians": 100000,
+  "sh_degree": 0,
+  "floor": "included",
+  "with_object_id": 75755,
+  "mb": 6.9
+ },
+ {
+  "file": "scene_50k.ply",
+  "from_variant": "vv_50k_ft",
+  "gaussians": 50000,
+  "sh_degree": 3,
+  "floor": "included",
+  "with_object_id": 34342,
+  "mb": 12.5
+ },
+ {
+  "file": "scene_50k_nofloor.ply",
+  "from_variant": "vv_50k_ft",
+  "gaussians": 38718,
+  "sh_degree": 3,
+  "floor": "removed below z = 0.005 m",
+  "with_object_id": 34195,
+  "mb": 9.6
+ },
+ {
+  "file": "scene_50k_sh1.ply",
+  "from_variant": "vv_50k_sh1_ft",
+  "gaussians": 50000,
+  "sh_degree": 1,
+  "floor": "included",
+  "with_object_id": 34342,
+  "mb": 5.3
+ },
+ {
+  "file": "scene_50k_sh1_nofloor.ply",
+  "from_variant": "vv_50k_sh1_ft",
+  "gaussians": 38723,
+  "sh_degree": 1,
+  "floor": "removed below z = 0.005 m",
+  "with_object_id": 34202,
+  "mb": 4.1
+ },
+ {
+  "file": "scene_50k_sh0.ply",
+  "from_variant": "vv_50k_sh0_ft",
+  "gaussians": 50000,
+  "sh_degree": 0,
+  "floor": "included",
+  "with_object_id": 34339,
+  "mb": 3.5
+ }
+]

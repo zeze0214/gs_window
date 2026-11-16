@@ -1,0 +1,38 @@
+# Data, intermediate results and machine-local tooling stay out of the repository.
+/data/
+/data_session
+/work/
+/cache/
+/tmp/
+/.venv/
+/.boot/
+/refs/
+__pycache__/
+*.pyc
+
+# Deliverables are large binaries (kept on the external drive); only the small text results are tracked.
+/out/**
+!/out/*/
+!/out/*/README.md
+!/out/*/scene_meta.json
+!/out/*/eval.md
+!/out/*/eval.json
+!/out/*/opacity_sweep.md
+!/out/*/deliverables.json
+!/out/*/web/
+/out/*/web/**
+!/out/*/web/gs_window_viewer.html
+
+# Renderer: sources only.
+/renderer/build/
+/renderer/build_arm64/
+/renderer/build_arm64.cfg.log
+/renderer/out/
+/renderer/cross/probe/egl_probe
+
+# Board helper state (serial log holds console output) and downloaded tools.
+/tools/serial/
+/tools/platform-tools/
+/tools/platform-tools.zip
+*.gsw
+*.ply

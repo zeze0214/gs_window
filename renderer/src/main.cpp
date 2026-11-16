@@ -1,0 +1,1135 @@
+// gs_window_renderer - off-axis "window" renderer for 3D Gaussian Splatting maps.
+// Stage C1: desktop minimal renderer (OpenGL ES 3.0, instanced quads, fixed offline sort).
+#include <GLES3/gl3.h>
+
+#include <execinfo.h>
+#include <signal.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "eye_input.h"
+#include "gl_util.h"
+#include "hud.h"
+#include "platform.h"
+#include "png_writer.h"
+#include "profile.h"
+#include "scene.h"
+#include "splat_renderer.h"
+#include "stats.h"
+
+#ifndef GSW_SOURCE_DIR
+#define GSW_SOURCE_DIR "."
+#endif
+
+using namespace gsw;
+
+namespace {
+
+const char* kUsage = R"(gs_window_renderer - off-axis window renderer for 3DGS maps (stage C1)
+
+  gs_window_renderer --scene scene.gsw [options]
+
+General
+  --scene PATH            packed scene (pack.py output)                           [required]
+  --profile PATH          device profile (default: <source>/device_profile.yaml)
+  --shader-dir PATH       GLSL directory (default: <source>/shaders)
+  --set KEY=VALUE         override any profile value, e.g. --set render.alpha_max=1.0
+  --extent S              quad half-extent in sigma       (render.quad_extent_sigma)
+  --sort fixed|z|dist     fixed = offline order (default); z / dist = per-frame CPU sort (tests)
+  --sh-degree N           0 (default) or 1
+  --size W H              render resolution               (render.render_resolution_px)
+  --target rgba8|rgb10_a2 blending target format          (render.target_format; rgb10_a2 = 10-bit
+                          fixed point through an FBO, ES 3.0 core, experimental)
+  --print-gl              print GL_VENDOR / RENDERER / VERSION / extensions and exit
+  --selftest              run CPU-side self tests (eye safety, profile parser, ...) and exit
+
+Offscreen (hidden window + FBO + glReadPixels; never shows a window)
+  --offscreen --eye X Y Z --out frame.png     eye in the screen frame [m]
+  --batch FILE            lines of "X Y Z out.png" (several frames in one process; blank lines and
+                          lines starting with '#' are skipped, any other malformed line is an error)
+  --out-alpha             keep the alpha channel in the PNG (default: RGB)
+  --diag-float-target     DIAGNOSTIC: blend in an RGBA16F target (needs a colour-buffer-float
+                          extension; isolates 8-bit blending quantisation; never the default)
+
+Interactive (mock eye input: arrows/WASD = x/y, Q/E or wheel = z, left-drag = x/y,
+             1/2/3 = left-right / forward-back / vertical-rise, 0 = manual, R = reset,
+             Space = pause, V = toggle "valid", H = HUD, Esc = quit)
+  --window W H            window size                      (display.window_px)
+  --fullscreen | --windowed   fullscreen renders at screen.resolution_px; if the display mode differs
+                          the image is scaled (FBO + blit) and a warning is printed
+  --fullscreen-mode-switch    with --fullscreen: switch the display to the mode closest to
+                          screen.resolution_px instead of scaling (display.fullscreen_mode_switch)
+  --vsync | --no-vsync
+  --hud | --no-hud
+  --eye X Y Z             start position of the mock eye
+  --eye-source mock|udp   udp is a PROPOSAL (see README.md), off by default
+  --trajectory lr|fb|rise|bench   start with a scripted trajectory. bench = lr, fb, rise one after the
+                          other, advanced by FRAME INDEX (same views at any frame rate); one cycle
+                          takes --frames N frames if given, else mock.bench_cycle_frames
+  --no-eye-safety         disable the principle-10 soft stop (tests only)
+  --duration S | --frames N   stop automatically
+  --hidden                run the interactive loop without mapping a window (automated tests)
+  --no-focus              test aid (X11): unmanaged window that never takes the keyboard focus
+  --screenshot PATH       save the last rendered frame as PNG
+  --bench N               hidden benchmark: N frames of the bench trajectory (one full cycle) into an
+                          FBO with glFinish, prints a summary. For the real display path use
+                          --fullscreen --trajectory bench --frames N --no-hud instead.
+
+Stats
+  --csv PATH              per-frame CSV                    (stats.csv)
+  --stats-jsonl PATH      per-frame JSON lines, "-" = stdout (stats.jsonl)
+  --stats-udp HOST:PORT   per-frame JSON datagram (PROPOSAL) (stats.udp)
+)";
+
+struct Job {
+    float eye[3];
+    std::string out;
+};
+
+struct Options {
+    std::string scene, profile, shader_dir;
+    std::vector<std::pair<std::string, std::string>> overrides;
+    bool offscreen = false, out_alpha = false, diag_float = false, print_gl = false, selftest = false;
+    bool have_eye = false, hidden = false, eye_safety = true, no_focus = false;
+    float eye[3] = {0, 0, 0.5f};
+    std::string out, batch, screenshot, trajectory;
+    double duration = -1;
+    long frames = -1;
+    long bench = -1;
+};
+
+double nowSeconds() {
+    using clock = std::chrono::steady_clock;
+    static const clock::time_point t0 = clock::now();
+    return std::chrono::duration<double>(clock::now() - t0).count();
+}
+
+bool fileExists(const std::string& p) {
+    std::ifstream f(p);
+    return static_cast<bool>(f);
+}
+
+// Whole-string, finite numbers only ("abc", "1x", "nan", "inf" are rejected).
+bool parseDouble(const char* s, double& out) {
+    if (!s || !*s) return false;
+    char* end = nullptr;
+    out = std::strtod(s, &end);
+    return end != s && *end == 0 && std::isfinite(out);
+}
+
+bool parseLong(const char* s, long& out) {
+    if (!s || !*s) return false;
+    char* end = nullptr;
+    out = std::strtol(s, &end, 10);
+    return end != s && *end == 0;
+}
+
+// Keys the renderer or pack.py read. An unknown key in the profile is a warning (a newer profile may
+// carry more); an unknown key given with --set is an error (most likely a typo).
+bool knownKey(const std::string& k) {
+    static const char* const kKeys[] = {
+        "profile_version", "status",
+        "screen.width_m", "screen.height_m", "screen.resolution_px",
+        "pack.float_format", "pack.sh_degree_stored",
+        "render.quad_extent_sigma", "render.opacity_aware_extent", "render.sh_degree", "render.cov_dilation_px2",
+        "render.alpha_min", "render.alpha_max", "render.near_m", "render.far_m", "render.frustum_clamp_margin",
+        "render.sort", "render.color_clamp_max", "render.target_format", "render.render_resolution_px",
+        "display.fullscreen", "display.fullscreen_mode_switch", "display.vsync", "display.hud", "display.window_px",
+        "eye.source", "eye.default", "eye.soft_stop_margin_m", "eye.timeout_s", "eye.min_z_m", "eye.udp_bind",
+        "eye.udp_port",
+        "mock.trajectory_period_s", "mock.trajectory_overshoot", "mock.bench_cycle_frames", "mock.key_speed_m_s",
+        "mock.mouse_m_per_px", "mock.wheel_m_per_step",
+        "stats.csv", "stats.jsonl", "stats.udp",
+    };
+    if (k.rfind("device.", 0) == 0) return true;   // free-form description of the device
+    for (const char* key : kKeys)
+        if (k == key) return true;
+    return false;
+}
+
+bool parseArgs(int argc, char** argv, Options& o, std::string& err) {
+    auto need = [&](int& i, int n) {
+        if (i + n >= argc) {
+            err = std::string("missing value for ") + argv[i];
+            return false;
+        }
+        return true;
+    };
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto set = [&](const char* key, const std::string& v) { o.overrides.emplace_back(key, v); };
+        if (a == "--help" || a == "-h") {
+            fputs(kUsage, stdout);
+            exit(0);
+        } else if (a == "--scene") { if (!need(i, 1)) return false; o.scene = argv[++i]; }
+        else if (a == "--profile") { if (!need(i, 1)) return false; o.profile = argv[++i]; }
+        else if (a == "--shader-dir") { if (!need(i, 1)) return false; o.shader_dir = argv[++i]; }
+        else if (a == "--set") {
+            if (!need(i, 1)) return false;
+            const std::string kv = argv[++i];
+            const size_t eq = kv.find('=');
+            if (eq == std::string::npos) { err = "--set expects KEY=VALUE"; return false; }
+            if (!knownKey(kv.substr(0, eq))) { err = "--set: unknown key '" + kv.substr(0, eq) + "'"; return false; }
+            o.overrides.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+        }
+        else if (a == "--extent") { if (!need(i, 1)) return false; set("render.quad_extent_sigma", argv[++i]); }
+        else if (a == "--sort") { if (!need(i, 1)) return false; set("render.sort", argv[++i]); }
+        else if (a == "--target") { if (!need(i, 1)) return false; set("render.target_format", argv[++i]); }
+        else if (a == "--sh-degree") { if (!need(i, 1)) return false; set("render.sh_degree", argv[++i]); }
+        else if (a == "--size") {
+            if (!need(i, 2)) return false;
+            set("render.render_resolution_px", std::string("[") + argv[i + 1] + ", " + argv[i + 2] + "]");
+            i += 2;
+        }
+        else if (a == "--window") {
+            if (!need(i, 2)) return false;
+            set("display.window_px", std::string("[") + argv[i + 1] + ", " + argv[i + 2] + "]");
+            i += 2;
+        }
+        else if (a == "--fullscreen") set("display.fullscreen", "true");
+        else if (a == "--fullscreen-mode-switch") set("display.fullscreen_mode_switch", "true");
+        else if (a == "--windowed") set("display.fullscreen", "false");
+        else if (a == "--vsync") set("display.vsync", "true");
+        else if (a == "--no-vsync") set("display.vsync", "false");
+        else if (a == "--hud") set("display.hud", "true");
+        else if (a == "--no-hud") set("display.hud", "false");
+        else if (a == "--eye-source") { if (!need(i, 1)) return false; set("eye.source", argv[++i]); }
+        else if (a == "--csv") { if (!need(i, 1)) return false; set("stats.csv", argv[++i]); }
+        else if (a == "--stats-jsonl") { if (!need(i, 1)) return false; set("stats.jsonl", argv[++i]); }
+        else if (a == "--stats-udp") { if (!need(i, 1)) return false; set("stats.udp", argv[++i]); }
+        else if (a == "--offscreen") o.offscreen = true;
+        else if (a == "--out-alpha") o.out_alpha = true;
+        else if (a == "--diag-float-target") o.diag_float = true;
+        else if (a == "--print-gl") o.print_gl = true;
+        else if (a == "--selftest") o.selftest = true;
+        else if (a == "--hidden") o.hidden = true;
+        else if (a == "--no-focus") o.no_focus = true;
+        else if (a == "--no-eye-safety") o.eye_safety = false;
+        else if (a == "--eye") {
+            if (!need(i, 3)) return false;
+            for (int k = 0; k < 3; ++k) {
+                double v = 0;
+                if (!parseDouble(argv[++i], v)) {
+                    err = std::string("--eye: '") + argv[i] + "' is not a finite number";
+                    return false;
+                }
+                o.eye[k] = static_cast<float>(v);
+            }
+            o.have_eye = true;
+        }
+        else if (a == "--out") { if (!need(i, 1)) return false; o.out = argv[++i]; }
+        else if (a == "--batch") { if (!need(i, 1)) return false; o.batch = argv[++i]; }
+        else if (a == "--screenshot") { if (!need(i, 1)) return false; o.screenshot = argv[++i]; }
+        else if (a == "--trajectory") { if (!need(i, 1)) return false; o.trajectory = argv[++i]; }
+        else if (a == "--duration") {
+            if (!need(i, 1)) return false;
+            if (!parseDouble(argv[++i], o.duration) || o.duration <= 0) { err = "--duration expects a positive number of seconds"; return false; }
+        }
+        else if (a == "--frames") {
+            if (!need(i, 1)) return false;
+            if (!parseLong(argv[++i], o.frames) || o.frames <= 0) { err = "--frames expects a positive integer"; return false; }
+        }
+        else if (a == "--bench") {
+            if (!need(i, 1)) return false;
+            if (!parseLong(argv[++i], o.bench) || o.bench <= 0) { err = "--bench expects a positive integer"; return false; }
+        }
+        else {
+            err = "unknown option " + a + " (see --help)";
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- self test (CPU only)
+int selfTest() {
+    int fails = 0;
+    auto check = [&](bool ok, const char* what) {
+        if (!ok) {
+            fprintf(stderr, "SELFTEST FAIL: %s\n", what);
+            ++fails;
+        }
+    };
+    // softClamp: identity inside, monotonic, bounded, C1 at the knee
+    check(softClamp(0.1f, -0.25f, 0.25f, 0.03f) == 0.1f, "softClamp identity inside");
+    float prev = -1e9f;
+    bool mono = true, bounded = true;
+    for (float x = -1.f; x <= 1.f; x += 0.001f) {
+        const float y = softClamp(x, -0.25f, 0.25f, 0.03f);
+        mono = mono && (y >= prev);
+        bounded = bounded && (y >= -0.25f && y <= 0.25f);
+        prev = y;
+    }
+    check(mono, "softClamp monotonic");
+    check(bounded, "softClamp bounded by the volume");
+    check(std::fabs(softClamp(5.f, -0.25f, 0.25f, 0.03f) - 0.25f) < 1e-5f, "softClamp saturates at the face");
+    const float k = 0.22f, e = 1e-3f;
+    const float slope = (softClamp(k + e, -0.25f, 0.25f, 0.03f) - softClamp(k, -0.25f, 0.25f, 0.03f)) / e;
+    check(std::fabs(slope - 1.f) < 0.01f, "softClamp slope 1 at the knee");
+
+    // EyeSafety: soft stop, hold while invalid, timeout
+    EyeSafetyConfig cfg;
+    cfg.volume.valid = true;
+    const float lo[3] = {-0.25f, 0.f, 0.3f}, hi[3] = {0.25f, 0.35f, 0.6f};
+    for (int i = 0; i < 3; ++i) {
+        cfg.volume.lo[i] = lo[i];
+        cfg.volume.hi[i] = hi[i];
+    }
+    cfg.default_eye[0] = 0;
+    cfg.default_eye[1] = 0.1f;
+    cfg.default_eye[2] = 0.45f;
+    EyeSafety safety(cfg);
+    check(!safety.update(nullptr, 0.0).tracking, "no tracking before the first sample");
+    check(safety.state().eye[2] == 0.45f, "default eye before the first sample");
+    EyeSample s;
+    s.valid = true;
+    s.eye[0] = 0.1f;
+    s.eye[1] = 0.1f;
+    s.eye[2] = 0.4f;
+    const EyeState& st = safety.update(&s, 1.0);
+    check(st.tracking && !st.limited && st.eye[0] == 0.1f, "valid sample inside passes unchanged");
+    s.eye[0] = 0.9f;
+    s.eye[2] = 0.01f;
+    safety.update(&s, 1.1);
+    check(st.limited && st.eye[0] <= 0.25f && st.eye[0] > 0.24f && st.eye[2] >= 0.3f, "sample outside is stopped at the face");
+    const float held = st.eye[0];
+    s.valid = false;
+    s.eye[0] = -0.2f;
+    safety.update(&s, 1.2);
+    check(st.eye[0] == held && !st.tracking, "invalid sample holds the last value");
+    safety.update(nullptr, 2.5);
+    check(st.eye[0] == held && !st.tracking, "timeout: hold, tracking flag drops");
+    s.valid = true;
+    s.eye[0] = std::nanf("");
+    safety.update(&s, 2.6);
+    check(st.eye[0] == held, "NaN sample is ignored");
+
+    // eye JSON (transport proposal)
+    EyeSample j;
+    check(parseEyeJson("{\"t\": 12.5, \"eye\": [0.01, -0.2, 0.45], \"valid\": true}", j) && j.valid && j.t == 12.5 &&
+              std::fabs(j.eye[1] + 0.2f) < 1e-6f && std::fabs(j.eye[2] - 0.45f) < 1e-6f, "eye JSON parse");
+    check(parseEyeJson("{\"valid\":false,\"eye\":[0,0,0.5],\"t\":1}", j) && !j.valid, "eye JSON valid=false");
+    check(!parseEyeJson("{\"eye\":[0,0],\"valid\":true}", j), "eye JSON rejects short vectors");
+    check(!parseEyeJson("{\"eye\":[0,0,0.5,1],\"valid\":true}", j), "eye JSON rejects long vectors");
+    check(parseEyeJson("{\n \"t\": 3.5,\n \"eye\": [\n  0.12,\n  0.22,\n  0.52\n ],\n \"valid\": true\n}\n", j) && j.valid &&
+              std::fabs(j.eye[0] - 0.12f) < 1e-6f && j.t == 3.5, "eye JSON with newlines / indentation");
+    check(parseEyeJson("{\"meta\":{\"eye\":\"left\",\"valid\":false},\"eye\":[0.12,0.22,0.52],\"valid\":true}", j) && j.valid &&
+              std::fabs(j.eye[2] - 0.52f) < 1e-6f && j.t == -1, "eye JSON uses top-level keys only, t optional");
+    check(parseEyeJson("{\"t\":1,\"eye\":null,\"valid\":false}", j) && !j.valid, "eye JSON valid=false with eye=null is an invalid sample");
+    check(parseEyeJson("{\"valid\":false}", j) && !j.valid, "eye JSON valid=false without eye");
+    check(!parseEyeJson("{\"t\":1,\"eye\":null,\"valid\":true}", j), "eye JSON valid=true needs an eye");
+    check(!parseEyeJson("{\"eye\":[0,0,0.5]}", j), "eye JSON needs valid");
+    check(!parseEyeJson("{\"eye\":[0,0,0.5],\"valid\":true} x", j), "eye JSON rejects trailing garbage");
+    check(!parseEyeJson("{\"eye\":[0,0,0.5],\"valid\":true", j), "eye JSON rejects a truncated object");
+    check(!parseEyeJson("[0,0,0.5]", j), "eye JSON must be an object");
+    check(parseEyeJson("{\"eye\":[NaN,0,0.5],\"valid\":1,\"s\":\"a\\\"b\",\"l\":[1,{\"k\":[]}]}", j) && j.valid && std::isnan(j.eye[0]),
+          "eye JSON: NaN token, numeric valid, strings with escapes, nested values");
+
+    // start / fallback eye goes through the limits; a degenerate volume switches the soft stop off
+    {
+        EyeSafetyConfig c2 = cfg;
+        c2.default_eye[0] = 0.9f;
+        c2.default_eye[1] = 0.9f;
+        c2.default_eye[2] = 0.2f;
+        EyeSafety s2(c2);
+        const EyeState& d = s2.state();
+        check(s2.clampActive() && d.limited && d.eye[0] <= 0.25f && d.eye[1] <= 0.35f && d.eye[2] >= 0.3f,
+              "default eye outside eye_volume_max is stopped at the faces");
+        EyeSafetyConfig c3 = cfg;
+        std::swap(c3.volume.lo[0], c3.volume.hi[0]);
+        EyeSafety s3(c3);
+        check(!s3.clampActive(), "inverted eye volume: soft stop reported as off");
+        EyeSample v;
+        v.valid = true;
+        v.t = 42.0;
+        v.eye[0] = 0.1f;
+        v.eye[1] = 0.1f;
+        v.eye[2] = 0.4f;
+        check(s3.update(&v, 0.0).eye[0] == 0.1f && s3.state().sample_t == 42.0, "inverted eye volume does not pin the eye; t is carried");
+    }
+
+    // strict number parsing (command line / batch)
+    {
+        double dv = 0;
+        long lv = 0;
+        check(parseDouble("-0.25", dv) && dv == -0.25 && !parseDouble("abc", dv) && !parseDouble("1x", dv) &&
+                  !parseDouble("nan", dv) && !parseDouble("inf", dv) && !parseDouble("", dv), "parseDouble is strict");
+        check(parseLong("300", lv) && lv == 300 && !parseLong("3.5", lv) && !parseLong("x", lv), "parseLong is strict");
+        check(knownKey("render.quad_extent_sigma") && !knownKey("render.quad_extent_sgima") && knownKey("device.name"), "known keys");
+    }
+
+    // profile parser
+    Profile p;
+    std::string err;
+    const char* yaml = "a: 1   # c\nscreen:\n  width_m: 0.531\n  resolution_px: [1280, 720]\n  nested:\n    deep: \"x # y\"\n"
+                       "render:\n  sort: fixed\n  off: null\n  flag: true\nempty: \"\"\n";
+    check(p.loadFromString(yaml, err), "profile parse");
+    check(p.num("screen.width_m", 0) == 0.531 && p.list("screen.resolution_px").size() == 2 &&
+              p.list("screen.resolution_px")[1] == 720, "profile numbers / lists");
+    check(p.str("screen.nested.deep") == "x # y" && p.str("render.sort") == "fixed", "profile strings");
+    check(!p.has("render.off") && p.boolean("render.flag", false) && !p.has("empty") && p.num("a", 0) == 1, "profile null / bool");
+    check(p.malformed() == 0, "profile: no malformed value so far");
+    {
+        Profile q;
+        q.set("x", "1.5abc");
+        q.set("l", "[1, two]");
+        q.set("b", "maybe");
+        fprintf(stderr, "(selftest: the next three 'error: setting' lines are expected)\n");
+        check(q.num("x", 7) == 7 && q.list("l").empty() && q.boolean("b", true) && q.malformed() == 3, "profile reports malformed values");
+    }
+
+    // trajectories stay inside the volume with overshoot 1
+    MockConfig mc;
+    mc.volume = cfg.volume;
+    mc.start[1] = 0.1f;
+    mc.start[2] = 0.45f;
+    bool inside = true;
+    for (Trajectory t : {Trajectory::kLeftRight, Trajectory::kForwardBack, Trajectory::kVerticalRise})
+        for (double tt = 0; tt < 12; tt += 0.05) {
+            float eye[3];
+            trajectoryEye(t, mc, tt, eye);
+            for (int i = 0; i < 3; ++i) inside = inside && eye[i] >= lo[i] - 1e-5f && eye[i] <= hi[i] + 1e-5f;
+        }
+    check(inside, "trajectories stay inside eye_volume_max");
+
+    // mock source: keyboard / mouse / wheel / trajectory keys (synthetic input, no window)
+    {
+        MockEyeSource mock(mc);
+        EyeSample ms;
+        InputState in;
+        mock.poll(0.0, ms);
+        check(ms.valid && ms.eye[0] == 0.f && ms.eye[1] == 0.1f && ms.eye[2] == 0.45f, "mock starts at the start position");
+        in.down[kKeyRight] = true;
+        for (int i = 0; i < 10; ++i) mock.handleInput(in, 0.1);   // 1 s at 0.3 m/s
+        in.down[kKeyRight] = false;
+        in.down['w'] = true;
+        mock.handleInput(in, 0.5);
+        in.down['w'] = false;
+        in.wheel = 2;   // two steps towards the screen
+        mock.handleInput(in, 0.0);
+        in.wheel = 0;
+        in.mouse_left = true;
+        in.mouse_dx = 100;
+        in.mouse_dy = 50;
+        mock.handleInput(in, 0.0);
+        in.mouse_left = false;
+        in.mouse_dx = in.mouse_dy = 0;
+        mock.poll(1.0, ms);
+        check(std::fabs(ms.eye[0] - 0.4f) < 1e-4f && std::fabs(ms.eye[1] - 0.2f) < 1e-4f && std::fabs(ms.eye[2] - 0.41f) < 1e-4f,
+              "mock keyboard / wheel / mouse-drag motion");
+        in.pressed = {'v'};
+        mock.handleInput(in, 0.0);
+        mock.poll(1.1, ms);
+        check(!ms.valid, "mock 'V' toggles valid");
+        in.pressed = {'v', '2'};
+        mock.handleInput(in, 0.0);
+        mock.poll(1.1 + 3.0, ms);   // half a period (6 s) after the start of forward-back: nearest point
+        check(ms.valid && std::fabs(ms.eye[2] - 0.3f) < 1e-4f, "mock trajectory key starts forward-back");
+        in.pressed = {'r'};
+        mock.handleInput(in, 0.0);
+        mock.poll(5.0, ms);
+        check(ms.eye[0] == 0.f && ms.eye[2] == 0.45f, "mock 'R' resets");
+    }
+
+    // bench trajectory: advanced by frame index, independent of the clock
+    {
+        MockConfig bc = mc;
+        bc.bench_cycle_frames = 30;
+        MockEyeSource a(bc), b(bc);
+        a.setTrajectory(Trajectory::kBench, 0.0);
+        b.setTrajectory(Trajectory::kBench, 0.0);
+        bool same = true, in_volume = true;
+        float e0[3] = {0, 0, 0}, e10[3] = {0, 0, 0}, e15[3] = {0, 0, 0}, e20[3] = {0, 0, 0};
+        for (int f = 0; f < 30; ++f) {
+            EyeSample sa, sb;
+            a.poll(f * 0.001, sa);          // 1000 fps clock
+            b.poll(f * 0.0333 + 5.0, sb);   // 30 fps clock with an offset
+            for (int i = 0; i < 3; ++i) {
+                same = same && sa.eye[i] == sb.eye[i];
+                in_volume = in_volume && sa.eye[i] >= lo[i] - 1e-5f && sa.eye[i] <= hi[i] + 1e-5f;
+            }
+            float* dst = f == 0 ? e0 : (f == 10 ? e10 : (f == 15 ? e15 : (f == 20 ? e20 : nullptr)));
+            if (dst)
+                for (int i = 0; i < 3; ++i) dst[i] = sa.eye[i];
+        }
+        check(same, "bench trajectory is identical for different clocks (frame-indexed)");
+        check(in_volume, "bench trajectory stays inside eye_volume_max");
+        check(std::fabs(e0[0]) < 1e-5f && std::fabs(e10[2] - 0.6f) < 1e-5f && std::fabs(e15[2] - 0.3f) < 1e-5f &&
+                  std::fabs(e20[1] - 0.0f) < 1e-5f, "bench trajectory: lr, then forward-back (z sweep), then rise");
+    }
+
+    // stats recorder: live sinks get a frame at once, file sinks wait for the frame's own GPU time
+    {
+        struct TestSink final : StatsSink {
+            std::vector<FrameStats>* rows;
+            bool is_live;
+            TestSink(std::vector<FrameStats>* r, bool l) : rows(r), is_live(l) {}
+            void write(const FrameStats& s) override { rows->push_back(s); }
+            bool live() const override { return is_live; }
+        };
+        std::vector<FrameStats> live_rows, file_rows;
+        StatsRecorder rec;
+        rec.addSink(std::make_unique<TestSink>(&live_rows, true));
+        rec.addSink(std::make_unique<TestSink>(&file_rows, false));
+        FrameStats f0, f1, f2;
+        f0.frame = 0;
+        f1.frame = 1;
+        f2.frame = 2;
+        f0.frame_ms = f1.frame_ms = f2.frame_ms = 10;
+        rec.push(f0, true);
+        rec.push(f1, true);
+        check(live_rows.size() == 2 && file_rows.empty() && live_rows[1].gpu_frame == -1, "live sink is not held back by the GPU timer");
+        rec.resolveGpu(0, 4294.0);   // a bogus first query
+        rec.push(f2, true);
+        check(live_rows.size() == 3 && live_rows[2].gpu_frame == 0 && file_rows.size() == 1 && file_rows[0].gpu_ms == 4294.0,
+              "file sink row leaves with its own GPU time; live row carries the newest result");
+        rec.resolveGpu(2, 3.0);      // arrives before frame 1's result
+        rec.resolveGpu(1, 2.0);
+        check(file_rows.size() == 3 && file_rows[1].gpu_ms == 2.0 && file_rows[2].gpu_ms == 3.0, "file sink rows stay in frame order");
+        const StatsRecorder::Summary su = rec.summary(0);
+        check(std::fabs(su.mean_gpu_ms - 2.5) < 1e-6, "summary never uses the GPU time of frame 0");
+    }
+
+    printf("selftest: %s (%d failure%s)\n", fails ? "FAILED" : "ok", fails, fails == 1 ? "" : "s");
+    return fails ? 1 : 0;
+}
+
+void mapFromScreen(const Scene& sc, const float e[3], float out[3]) {
+    const float* m = sc.map_from_screen;
+    for (int r = 0; r < 3; ++r) out[r] = m[4 * r] * e[0] + m[4 * r + 1] * e[1] + m[4 * r + 2] * e[2] + m[4 * r + 3];
+}
+
+bool parseSort(const std::string& s, SortMode& m) {
+    if (s == "fixed") m = SortMode::kFixed;
+    else if (s == "z") m = SortMode::kZ;
+    else if (s == "dist") m = SortMode::kDist;
+    else return false;
+    return true;
+}
+
+const char* sortName(SortMode m) { return m == SortMode::kFixed ? "fixed" : (m == SortMode::kZ ? "z" : "dist"); }
+
+std::string fmt(const char* f, ...) {
+    char b[512];
+    va_list ap;
+    va_start(ap, f);
+    vsnprintf(b, sizeof(b), f, ap);
+    va_end(ap);
+    return b;
+}
+
+}  // namespace
+
+// Crash diagnostics for devices without a debugger (the board): print a raw backtrace on SIGSEGV / SIGBUS / SIGABRT.
+// Resolve the addresses on the build host with addr2line -e gs_window_renderer <offset>.
+static void crashHandler(int sig) {
+    void* frames[48];
+    const int n = backtrace(frames, 48);
+    const char msg[] = "\nfatal signal, backtrace:\n";
+    if (write(2, msg, sizeof(msg) - 1) < 0) _exit(128 + sig);
+    backtrace_symbols_fd(frames, n, 2);
+    _exit(128 + sig);
+}
+
+int main(int argc, char** argv) {
+    for (int sig : {SIGSEGV, SIGBUS, SIGABRT}) signal(sig, crashHandler);
+    Options opt;
+    std::string err;
+    if (!parseArgs(argc, argv, opt, err)) {
+        fprintf(stderr, "error: %s\n", err.c_str());
+        return 2;
+    }
+    if (opt.selftest) return selfTest();
+
+    // ------------------------------------------------------------ profile
+    Profile prof;
+    std::string profile_path = opt.profile.empty() ? std::string(GSW_SOURCE_DIR) + "/device_profile.yaml" : opt.profile;
+    if (fileExists(profile_path)) {
+        if (!prof.load(profile_path, err)) {
+            fprintf(stderr, "error: device profile %s: %s\n", profile_path.c_str(), err.c_str());
+            return 2;
+        }
+    } else if (!opt.profile.empty()) {
+        fprintf(stderr, "error: cannot open device profile %s\n", profile_path.c_str());
+        return 2;
+    } else {
+        fprintf(stderr, "warning: no device profile found (%s); using the .gsw header and built-in defaults\n",
+                profile_path.c_str());
+        profile_path = "(none)";
+    }
+    for (const std::string& k : prof.keys())
+        if (!knownKey(k)) fprintf(stderr, "warning: device profile key '%s' is not used by the renderer (typo?)\n", k.c_str());
+    for (const auto& kv : opt.overrides) prof.set(kv.first, kv.second);
+    // Malformed values (reported by the Profile accessors) are errors, checked at a few points below.
+    auto configBad = [&]() { return prof.malformed() > 0; };
+    // A list setting must have exactly n entries when it is set.
+    auto listN = [&](const char* key, size_t n, std::vector<double>& out) {
+        out = prof.list(key);
+        if (prof.has(key) && out.size() != n && !configBad()) {
+            fprintf(stderr, "error: setting %s needs exactly %zu numbers\n", key, n);
+            return false;
+        }
+        return out.size() == n;
+    };
+
+    std::string shader_dir = opt.shader_dir.empty() ? std::string(GSW_SOURCE_DIR) + "/shaders" : opt.shader_dir;
+
+    // ------------------------------------------------------------ scene
+    Scene scene;
+    if (!opt.print_gl) {
+        if (opt.scene.empty()) {
+            fprintf(stderr, "error: --scene is required (see --help)\n");
+            return 2;
+        }
+        const double t0 = nowSeconds();
+        if (!scene.load(opt.scene, err)) {
+            fprintf(stderr, "error: %s: %s\n", opt.scene.c_str(), err.c_str());
+            return 2;
+        }
+        fprintf(stderr, "scene: %s  %llu Gaussians, SH degree stored %u, loaded in %.0f ms\n", opt.scene.c_str(),
+                static_cast<unsigned long long>(scene.count), scene.sh_degree, (nowSeconds() - t0) * 1e3);
+        for (const std::string& w : scene.warnings) fprintf(stderr, "warning: %s\n", w.c_str());
+    }
+
+    // Screen: command line (--set screen.*) > device profile > .gsw header.
+    float screen_w_m = static_cast<float>(prof.num("screen.width_m", scene.screen_w_m));
+    float screen_h_m = static_cast<float>(prof.num("screen.height_m", scene.screen_h_m));
+    int res_w = static_cast<int>(scene.res_w), res_h = static_cast<int>(scene.res_h);
+    {
+        std::vector<double> r;
+        if (listN("screen.resolution_px", 2, r)) {
+            res_w = static_cast<int>(r[0]);
+            res_h = static_cast<int>(r[1]);
+        } else if (prof.has("screen.resolution_px")) {
+            return 2;
+        }
+    }
+    if (!opt.print_gl) {
+        if (std::fabs(screen_w_m - scene.screen_w_m) > 1e-5f || std::fabs(screen_h_m - scene.screen_h_m) > 1e-5f)
+            fprintf(stderr, "warning: screen size from the profile (%.4f x %.4f m) differs from the .gsw header "
+                            "(%.4f x %.4f m); the profile is used\n",
+                    screen_w_m, screen_h_m, scene.screen_w_m, scene.screen_h_m);
+        if (!(screen_w_m > 0 && screen_h_m > 0) || res_w <= 0 || res_h <= 0 || res_w > 16384 || res_h > 16384) {
+            fprintf(stderr, "error: invalid screen size / resolution\n");
+            return 2;
+        }
+    } else {
+        if (res_w <= 0) res_w = 64;
+        if (res_h <= 0) res_h = 64;
+    }
+
+    SortMode sort_mode = SortMode::kFixed;
+    if (!parseSort(prof.str("render.sort", "fixed"), sort_mode)) {
+        fprintf(stderr, "error: render.sort must be fixed, z or dist\n");
+        return 2;
+    }
+
+    RenderParams rp;
+    rp.screen_w_m = screen_w_m;
+    rp.screen_h_m = screen_h_m;
+    rp.extent_sigma = static_cast<float>(prof.num("render.quad_extent_sigma", std::sqrt(8.0)));
+    rp.opacity_aware_extent = prof.boolean("render.opacity_aware_extent", true);
+    rp.dilation_px2 = static_cast<float>(prof.num("render.cov_dilation_px2", 0.3));
+    rp.alpha_min = static_cast<float>(prof.num("render.alpha_min", 1.0 / 255.0));
+    rp.alpha_max = static_cast<float>(prof.num("render.alpha_max", 0.999));
+    rp.near_m = static_cast<float>(prof.num("render.near_m", 0.05));
+    rp.far_m = static_cast<float>(prof.num("render.far_m", 100.0));
+    rp.clamp_margin = static_cast<float>(prof.num("render.frustum_clamp_margin", 0.3));
+    rp.sh_degree = static_cast<int>(prof.num("render.sh_degree", 0));
+    rp.color_max = static_cast<float>(prof.num("render.color_clamp_max", 1e30));
+    const std::string target_format = prof.str("render.target_format", "rgba8");
+    if (target_format != "rgba8" && target_format != "rgb10_a2") {
+        fprintf(stderr, "error: render.target_format must be rgba8 or rgb10_a2\n");
+        return 2;
+    }
+    if (rp.sh_degree > static_cast<int>(scene.sh_degree) && !opt.print_gl) {
+        fprintf(stderr, "warning: render.sh_degree %d but the file stores degree %u; using %u\n", rp.sh_degree,
+                scene.sh_degree, scene.sh_degree);
+        rp.sh_degree = static_cast<int>(scene.sh_degree);
+    }
+
+    const bool bench = opt.bench > 0;
+    const bool offscreen = opt.offscreen || !opt.batch.empty();
+    const bool hidden = offscreen || bench || opt.hidden || opt.print_gl;
+
+    int win_w = res_w, win_h = res_h;
+    {
+        std::vector<double> w;
+        if (listN("display.window_px", 2, w)) {
+            win_w = static_cast<int>(w[0]);
+            win_h = static_cast<int>(w[1]);
+        } else if (prof.has("display.window_px")) {
+            return 2;
+        }
+        if (win_w <= 0 || win_h <= 0 || win_w > 16384 || win_h > 16384) {
+            fprintf(stderr, "error: invalid window size\n");
+            return 2;
+        }
+    }
+
+    // ------------------------------------------------------------ window + context
+    std::unique_ptr<Platform> platform = createPlatform();
+    WindowConfig wc;
+    wc.width = hidden ? 64 : win_w;
+    wc.height = hidden ? 64 : win_h;
+    wc.hidden = hidden;
+    wc.no_focus = opt.no_focus;
+    wc.fullscreen = !hidden && prof.boolean("display.fullscreen", false);
+    wc.fullscreen_mode_switch = wc.fullscreen && prof.boolean("display.fullscreen_mode_switch", false);
+    wc.mode_w = res_w;
+    wc.mode_h = res_h;
+    wc.vsync = !hidden && prof.boolean("display.vsync", true);
+    if (configBad()) return 2;
+    if (!platform->init(wc, err)) {
+        fprintf(stderr, "error: %s\n", err.c_str());
+        return 3;
+    }
+    const char* gl_version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const char* gl_renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    fprintf(stderr, "GL: %s | %s | %s | platform %s\n", gl_version ? gl_version : "?", gl_renderer ? gl_renderer : "?",
+            reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION)), platform->name());
+    if (opt.print_gl) {
+        printf("GL_VENDOR: %s\nGL_RENDERER: %s\nGL_VERSION: %s\nGLSL: %s\n", reinterpret_cast<const char*>(glGetString(GL_VENDOR)),
+               gl_renderer, gl_version, reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION)));
+        GLint n = 0, v = 0;
+        glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &v);
+        printf("GL_MAX_VERTEX_ATTRIBS: %d\n", v);
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &v);
+        printf("GL_MAX_TEXTURE_SIZE: %d\n", v);
+        glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+        printf("extensions (%d):\n", n);
+        for (GLint i = 0; i < n; ++i) printf("  %s\n", reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i))));
+        return 0;
+    }
+
+    int draw_w = 0, draw_h = 0;
+    platform->drawableSize(draw_w, draw_h);
+
+    // Render resolution: explicit render.render_resolution_px
+    //   > hidden / offscreen and FULLSCREEN: screen.resolution_px (the target the fps gate is defined at;
+    //     if the display mode differs the image goes through an FBO and is scaled to the display)
+    //   > windowed: the window drawable size (1:1).
+    int rw = (hidden || wc.fullscreen) ? res_w : draw_w, rh = (hidden || wc.fullscreen) ? res_h : draw_h;
+    {
+        std::vector<double> r;
+        if (listN("render.render_resolution_px", 2, r)) {
+            rw = static_cast<int>(r[0]);
+            rh = static_cast<int>(r[1]);
+        } else if (prof.has("render.render_resolution_px")) {
+            return 2;
+        }
+    }
+    if (rw <= 0 || rh <= 0 || rw > 16384 || rh > 16384) {
+        fprintf(stderr, "error: invalid render resolution %dx%d\n", rw, rh);
+        return 2;
+    }
+    if (!hidden && (draw_w != res_w || draw_h != res_h)) {
+        if (wc.fullscreen)
+            fprintf(stderr, "warning: the fullscreen drawable is %dx%d but screen.resolution_px is %dx%d; rendering at "
+                            "%dx%d into an FBO and scaling to the display%s\n",
+                    draw_w, draw_h, res_w, res_h, rw, rh,
+                    wc.fullscreen_mode_switch ? " (the mode switch did not give the requested mode)"
+                                              : " (use --fullscreen-mode-switch or set the monitor mode for 1:1 scan-out)");
+        else
+            fprintf(stderr, "note: the window drawable is %dx%d, screen.resolution_px is %dx%d; rendering at %dx%d\n",
+                    draw_w, draw_h, res_w, res_h, rw, rh);
+    }
+    rp.width = rw;
+    rp.height = rh;
+    if (configBad()) return 2;
+
+    SplatRenderer renderer;
+    if (!renderer.init(scene, shader_dir, rp.sh_degree, err)) {
+        fprintf(stderr, "error: %s\n", err.c_str());
+        return 3;
+    }
+
+    bool need_target = hidden || rw != draw_w || rh != draw_h || opt.diag_float || target_format != "rgba8";
+    ColorTarget target;
+    if (need_target) {
+        GLenum fmt_internal = (target_format == "rgb10_a2") ? GL_RGB10_A2 : GL_RGBA8;
+        if (opt.diag_float) {
+            if (!hasExtension("GL_EXT_color_buffer_half_float") && !hasExtension("GL_EXT_color_buffer_float")) {
+                fprintf(stderr, "error: --diag-float-target needs EXT_color_buffer_half_float / _float\n");
+                return 3;
+            }
+            fmt_internal = GL_RGBA16F;
+            fprintf(stderr, "DIAGNOSTIC: blending in an RGBA16F target (not a shipping path)\n");
+        }
+        if (!target.create(rw, rh, fmt_internal, err)) {
+            fprintf(stderr, "error: %s\n", err.c_str());
+            return 3;
+        }
+    } else {
+        // Direct rendering to the window: the colours must not be sRGB-encoded on write.
+        GLint enc = 0;
+        glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_BACK, GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING, &enc);
+        if (glGetError() == GL_NO_ERROR && enc == GL_SRGB)
+            fprintf(stderr, "warning: the window framebuffer is sRGB-encoded; colours will look washed out\n");
+    }
+
+    auto renderScene = [&](const float eye[3]) {
+        for (int i = 0; i < 3; ++i) rp.eye[i] = eye[i];
+        glBindFramebuffer(GL_FRAMEBUFFER, need_target ? target.fbo : 0);
+        glViewport(0, 0, rw, rh);
+        // Offscreen keeps coverage alpha (--out-alpha). Everything that is presented is cleared to
+        // alpha 1 and stays opaque (dst alpha = a + 1 * (1 - a)), so a compositor / KMS plane that
+        // honours alpha cannot show the image translucent. The colour channels are not affected.
+        glClearColor(0.f, 0.f, 0.f, offscreen ? 0.f : 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        renderer.draw(rp);
+    };
+
+    // ------------------------------------------------------------ offscreen
+    if (configBad()) return 2;
+    if (offscreen) {
+        std::vector<Job> jobs;
+        if (!opt.batch.empty()) {
+            std::ifstream f(opt.batch);
+            if (!f) {
+                fprintf(stderr, "error: cannot open %s\n", opt.batch.c_str());
+                return 2;
+            }
+            std::string line;
+            int line_no = 0, bad_lines = 0;
+            while (std::getline(f, line)) {
+                ++line_no;
+                const size_t a = line.find_first_not_of(" \t\r");
+                if (a == std::string::npos || line[a] == '#') continue;   // blank line / comment
+                std::istringstream ls(line);
+                std::string tok[3];
+                Job j;
+                bool ok = static_cast<bool>(ls >> tok[0] >> tok[1] >> tok[2] >> j.out);
+                for (int k = 0; ok && k < 3; ++k) {
+                    double v = 0;
+                    ok = parseDouble(tok[k].c_str(), v);
+                    j.eye[k] = static_cast<float>(v);
+                }
+                std::string extra;
+                if (ok && (ls >> extra)) ok = false;
+                if (!ok) {
+                    fprintf(stderr, "error: %s:%d: expected \"X Y Z out.png\" with finite numbers, got: %s\n",
+                            opt.batch.c_str(), line_no, line.c_str());
+                    ++bad_lines;
+                    continue;
+                }
+                jobs.push_back(j);
+            }
+            if (bad_lines) {
+                fprintf(stderr, "error: %d malformed line(s) in %s; nothing was rendered\n", bad_lines, opt.batch.c_str());
+                return 2;
+            }
+        }
+        if (opt.have_eye && !opt.out.empty()) {
+            Job j;
+            for (int i = 0; i < 3; ++i) j.eye[i] = opt.eye[i];
+            j.out = opt.out;
+            jobs.push_back(j);
+        }
+        if (jobs.empty()) {
+            fprintf(stderr, "error: offscreen mode needs --eye X Y Z --out file.png or --batch FILE\n");
+            return 2;
+        }
+        for (const Job& j : jobs) {   // validate everything before the first frame is written
+            if (!(std::isfinite(j.eye[0]) && std::isfinite(j.eye[1]) && j.eye[2] > 0.f && std::isfinite(j.eye[2]))) {
+                fprintf(stderr, "error: eye (%g, %g, %g) for %s: x, y, z must be finite and z > 0 (eye in front of the screen)\n",
+                        j.eye[0], j.eye[1], j.eye[2], j.out.c_str());
+                return 2;
+            }
+        }
+        std::vector<uint8_t> pixels;
+        for (const Job& j : jobs) {
+            if (scene.eye_volume_max.valid && !scene.eye_volume_max.contains(j.eye))
+                fprintf(stderr, "note: eye (%.3f, %.3f, %.3f) is outside eye_volume_max (offscreen mode does not clamp)\n",
+                        j.eye[0], j.eye[1], j.eye[2]);
+            const double sort_ms = renderer.sortForEye(sort_mode, j.eye);
+            const double t0 = nowSeconds();
+            renderScene(j.eye);
+            glFinish();
+            const double render_ms = (nowSeconds() - t0) * 1e3;
+            if (!target.readRgba8(pixels) || !writePng(j.out, pixels.data(), rw, rh, 4, opt.out_alpha)) {
+                fprintf(stderr, "error: cannot read back / write %s\n", j.out.c_str());
+                return 4;
+            }
+            printf("{\"out\":\"%s\",\"eye\":[%.6f,%.6f,%.6f],\"size\":[%d,%d],\"gaussians\":%u,\"sort\":\"%s\","
+                   "\"sort_ms\":%.2f,\"render_ms\":%.2f,\"extent_sigma\":%.4f,\"sh_degree\":%d,\"target\":\"%s\"}\n",
+                   j.out.c_str(), j.eye[0], j.eye[1], j.eye[2], rw, rh, renderer.count(), sortName(sort_mode), sort_ms,
+                   render_ms, rp.extent_sigma, rp.sh_degree, opt.diag_float ? "rgba16f(diagnostic)" : target_format.c_str());
+        }
+        return 0;
+    }
+
+    // ------------------------------------------------------------ interactive / benchmark
+    // Eye safety (principle 10) and the eye source.
+    EyeSafetyConfig sc;
+    sc.volume = scene.eye_volume_max;
+    sc.soft_margin_m = static_cast<float>(prof.num("eye.soft_stop_margin_m", 0.03));
+    sc.timeout_s = static_cast<float>(prof.num("eye.timeout_s", 0.5));
+    sc.min_z_m = static_cast<float>(prof.num("eye.min_z_m", 0.05));
+    sc.enabled = opt.eye_safety;
+    if (scene.eye_volume_seated.valid) scene.eye_volume_seated.center(sc.default_eye);
+    else if (scene.eye_volume_max.valid) scene.eye_volume_max.center(sc.default_eye);
+    {
+        std::vector<double> d;
+        if (listN("eye.default", 3, d)) {
+            for (int i = 0; i < 3; ++i) sc.default_eye[i] = static_cast<float>(d[i]);
+        } else if (prof.has("eye.default")) {
+            return 2;
+        }
+    }
+    if (opt.have_eye)
+        for (int i = 0; i < 3; ++i) sc.default_eye[i] = opt.eye[i];
+    // The start / fallback eye goes through the same limits as every sample (principle 10).
+    EyeSafety safety(sc);
+    if (!opt.eye_safety) {
+        fprintf(stderr, "warning: eye safety stage DISABLED by --no-eye-safety (tests only)\n");
+    } else if (!safety.clampActive()) {
+        fprintf(stderr, "warning: the scene file has NO usable eye_volume_max: the principle-10 soft stop is OFF, only the "
+                        "z floor (%.3f m) limits the eye. Re-pack with a scene_meta.json that has eye_volume_max.\n",
+                sc.min_z_m);
+    }
+    if (safety.state().limited)
+        fprintf(stderr, "warning: start eye (%.3f, %.3f, %.3f) is outside the allowed range; using (%.3f, %.3f, %.3f)\n",
+                sc.default_eye[0], sc.default_eye[1], sc.default_eye[2], safety.state().eye[0], safety.state().eye[1],
+                safety.state().eye[2]);
+
+    MockConfig mc;
+    mc.volume = scene.eye_volume_max;
+    if (!mc.volume.valid) {   // no eye volume in the file: sweep a small box around the start position
+        const float half[3] = {0.2f, 0.1f, 0.15f};
+        for (int i = 0; i < 3; ++i) {
+            mc.volume.lo[i] = sc.default_eye[i] - half[i];
+            mc.volume.hi[i] = sc.default_eye[i] + half[i];
+        }
+    }
+    for (int i = 0; i < 3; ++i) mc.start[i] = safety.state().eye[i];
+    mc.period_s = static_cast<float>(prof.num("mock.trajectory_period_s", 6.0));
+    mc.overshoot = static_cast<float>(prof.num("mock.trajectory_overshoot", 1.0));
+    mc.key_speed_m_s = static_cast<float>(prof.num("mock.key_speed_m_s", 0.3));
+    mc.mouse_m_per_px = static_cast<float>(prof.num("mock.mouse_m_per_px", 0.001));
+    mc.wheel_m_per_step = static_cast<float>(prof.num("mock.wheel_m_per_step", 0.02));
+    // Frame-indexed bench path: one cycle = the whole run when its length is known.
+    mc.bench_cycle_frames = static_cast<long>(prof.num("mock.bench_cycle_frames", 300));
+    if (bench) mc.bench_cycle_frames = opt.bench;
+    else if (opt.frames > 0) mc.bench_cycle_frames = opt.frames;
+    if (mc.bench_cycle_frames < 1) mc.bench_cycle_frames = 1;
+
+    std::unique_ptr<EyeSource> source;
+    const std::string src_name = prof.str("eye.source", "mock");
+    if (src_name == "udp") {
+        source = createUdpEyeSource(prof.str("eye.udp_bind", "127.0.0.1"), static_cast<int>(prof.num("eye.udp_port", 47800)), err);
+        if (!source) {
+            fprintf(stderr, "error: %s\n", err.c_str());
+            return 3;
+        }
+        fprintf(stderr, "eye source: %s (transport PROPOSAL, not confirmed)\n", source->status().c_str());
+    } else if (src_name == "mock") {
+        auto mock = std::make_unique<MockEyeSource>(mc);
+        Trajectory traj = Trajectory::kNone;
+        std::string tn = opt.trajectory;
+        if (tn.empty() && bench) tn = "bench";
+        if (!tn.empty() && !parseTrajectory(tn, traj)) {
+            fprintf(stderr, "error: --trajectory must be lr, fb, rise or bench\n");
+            return 2;
+        }
+        mock->setTrajectory(traj, 0.0);
+        source = std::move(mock);
+    } else {
+        fprintf(stderr, "error: eye.source must be mock or udp\n");
+        return 2;
+    }
+
+    StatsRecorder recorder;
+    {
+        const std::string csv = prof.str("stats.csv"), jsonl = prof.str("stats.jsonl"), udp = prof.str("stats.udp");
+        std::unique_ptr<StatsSink> s;
+        if (!csv.empty() && !(s = createCsvSink(csv, err))) { fprintf(stderr, "error: %s\n", err.c_str()); return 2; }
+        if (s) recorder.addSink(std::move(s));
+        if (!jsonl.empty() && !(s = createJsonlSink(jsonl, err))) { fprintf(stderr, "error: %s\n", err.c_str()); return 2; }
+        if (s) recorder.addSink(std::move(s));
+        if (!udp.empty() && !(s = createUdpJsonSink(udp, err))) { fprintf(stderr, "error: %s\n", err.c_str()); return 2; }
+        if (s) recorder.addSink(std::move(s));
+    }
+
+    GpuTimer gpu;
+    gpu.init();
+    fprintf(stderr, "GPU timer query: %s\n", gpu.available() ? "EXT_disjoint_timer_query" : "not available");
+
+    Hud hud;
+    bool hud_on = prof.boolean("display.hud", true) && !bench;
+    if (!hud.init(shader_dir, err)) {
+        fprintf(stderr, "warning: HUD disabled: %s\n", err.c_str());
+        hud_on = false;
+    }
+    const int hud_scale = (rh >= 1000) ? 2 : 1;
+
+    const long max_frames = bench ? opt.bench : opt.frames;
+    if (configBad()) return 2;
+    fprintf(stderr, "%s: %dx%d render, %dx%d drawable, %s, vsync %s, sort %s, extent %.3f sigma, eye source %s [%s]\n",
+            bench ? "benchmark" : "interactive", rw, rh, draw_w, draw_h,
+            hidden ? "hidden window" : (wc.fullscreen ? "fullscreen" : "windowed"),
+            platform->vsyncActive() ? "on" : "off", sortName(sort_mode), rp.extent_sigma, source->name(),
+            source->status().c_str());
+
+    InputState input;
+    float last_eye[3] = {safety.state().eye[0], safety.state().eye[1], safety.state().eye[2]};
+    uint64_t frame = 0;
+    double t_prev = nowSeconds();
+    const double t_start = t_prev;
+    double hud_fps = 0, hud_frame_ms = 0, hud_cpu_ms = 0, hud_gpu_ms = -1;
+    bool running = true;
+    while (running) {
+        const double t0 = nowSeconds();
+        const double dt = t0 - t_prev;
+        t_prev = t0;
+
+        platform->poll(input);
+        if (input.quit) running = false;
+        if (input.resized && !hidden) {   // e.g. a mode change or a window resize after start-up
+            int nw = 0, nh = 0;
+            platform->drawableSize(nw, nh);
+            if (nw > 0 && nh > 0 && (nw != draw_w || nh != draw_h)) {
+                draw_w = nw;
+                draw_h = nh;
+                if (!need_target) {
+                    if (wc.fullscreen) {   // keep rendering at screen.resolution_px, scale from now on
+                        if (target.create(rw, rh, GL_RGBA8, err)) need_target = true;
+                        else fprintf(stderr, "warning: %s\n", err.c_str());
+                    }
+                    if (!need_target) {    // windowed: follow the window 1:1
+                        rw = nw;
+                        rh = nh;
+                        rp.width = rw;
+                        rp.height = rh;
+                    }
+                }
+                fprintf(stderr, "note: the drawable size changed to %dx%d; rendering at %dx%d%s\n", draw_w, draw_h, rw, rh,
+                        need_target ? " (FBO, scaled to the display)" : "");
+            }
+        }
+        for (int k : input.pressed) {
+            if (k == kKeyEscape) running = false;
+            if (k == 'h') hud_on = !hud_on;
+        }
+        source->handleInput(input, dt);
+        EyeSample sample;
+        const bool got = source->poll(t0 - t_start, sample);
+        const EyeState& es = safety.update(got ? &sample : nullptr, t0 - t_start);
+
+        const double sort_ms = renderer.sortForEye(sort_mode, es.eye);
+
+        gpu.begin(frame);
+        renderScene(es.eye);
+        for (int i = 0; i < 3; ++i) last_eye[i] = es.eye[i];
+        if (hud_on) {
+            std::vector<std::string> lines;
+            lines.push_back(fmt("gs_window C1  %u Gaussians  %dx%d  sort=%s  extent=%.2f  SH%d", renderer.count(), rw, rh,
+                                sortName(sort_mode), rp.extent_sigma, rp.sh_degree));
+            lines.push_back(hud_gpu_ms >= 0
+                                ? fmt("fps %6.1f  frame %6.2f ms  cpu %5.2f ms  gpu %5.2f ms", hud_fps, hud_frame_ms, hud_cpu_ms, hud_gpu_ms)
+                                : fmt("fps %6.1f  frame %6.2f ms  cpu %5.2f ms  gpu n/a", hud_fps, hud_frame_ms, hud_cpu_ms));
+            lines.push_back(fmt("eye %+.3f %+.3f %+.3f m  [%s: %s]", es.eye[0], es.eye[1], es.eye[2], source->name(),
+                                source->status().c_str()));
+            lines.push_back(fmt("input %s%s%s", es.tracking ? "TRACKING" : fmt("HOLD (no valid sample for %.1f s)", es.sample_age_s > 99 ? 99.0 : es.sample_age_s).c_str(),
+                                es.limited ? "  LIMIT (eye_volume_max soft stop)" : "",
+                                safety.clampActive() ? "" : "  !! EYE LIMIT OFF (no eye_volume_max) !!"));
+            if (!hidden && (rw != draw_w || rh != draw_h)) lines.push_back(fmt("render %dx%d scaled to display %dx%d", rw, rh, draw_w, draw_h));
+            hud.draw(lines, rw, rh, hud_scale);
+        }
+        if (need_target && !hidden) {   // present the offscreen target (scaled if the sizes differ)
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, target.fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            glBlitFramebuffer(0, 0, rw, rh, 0, 0, draw_w, draw_h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+        gpu.end();
+        const double t1 = nowSeconds();
+        if (hidden) glFinish();   // no swap on a hidden window: wait for the GPU so the timing is meaningful
+        else platform->swap();
+        const double t2 = nowSeconds();
+
+        FrameStats fs;
+        fs.frame = frame;
+        fs.t = t0 - t_start;
+        fs.cpu_ms = (t1 - t0) * 1e3;
+        fs.sort_ms = sort_ms;
+        fs.swap_ms = (t2 - t1) * 1e3;
+        fs.frame_ms = (t2 - t0) * 1e3;
+        fs.fps = fs.frame_ms > 0 ? 1000.0 / fs.frame_ms : 0;
+        for (int i = 0; i < 3; ++i) {
+            fs.eye[i] = es.eye[i];
+            fs.eye_raw[i] = es.raw[i];
+        }
+        mapFromScreen(scene, es.eye, fs.eye_map);
+        fs.eye_t = es.sample_t;
+        fs.tracking = es.tracking;
+        fs.limited = es.limited;
+        fs.gaussians = renderer.count();
+        fs.width = rw;
+        fs.height = rh;
+        // Collect finished GPU timer results first, so that live sinks carry the newest one.
+        uint64_t gf = 0;
+        double gms = 0;
+        while (gpu.poll(gf, gms)) {
+            recorder.resolveGpu(gf, gms);
+            if (gms >= 0) hud_gpu_ms = hud_gpu_ms < 0 ? gms : 0.9 * hud_gpu_ms + 0.1 * gms;
+        }
+        recorder.push(fs, gpu.available());
+        const double a = frame == 0 ? 1.0 : 0.1;
+        hud_frame_ms += a * (fs.frame_ms - hud_frame_ms);
+        hud_cpu_ms += a * (fs.cpu_ms - hud_cpu_ms);
+        hud_fps = hud_frame_ms > 0 ? 1000.0 / hud_frame_ms : 0;
+
+        ++frame;
+        if (max_frames > 0 && static_cast<long>(frame) >= max_frames) running = false;
+        if (opt.duration > 0 && (t2 - t_start) >= opt.duration) running = false;
+    }
+    glFinish();
+    {   // collect late GPU timer results
+        uint64_t gf = 0;
+        double gms = 0;
+        while (gpu.poll(gf, gms)) recorder.resolveGpu(gf, gms);
+    }
+    recorder.flush(true);
+
+    if (!opt.screenshot.empty()) {
+        std::vector<uint8_t> pixels;
+        bool ok;
+        if (need_target) {
+            ok = target.readRgba8(pixels);   // last frame, including the HUD
+        } else {
+            // Direct path: the back buffer is undefined after a swap, so draw the last eye once more
+            // (without HUD) and read the window back buffer before it is presented.
+            renderScene(last_eye);
+            glFinish();
+            ok = readFramebufferRgba8(0, rw, rh, false, pixels);
+        }
+        if (!ok || !writePng(opt.screenshot, pixels.data(), rw, rh, 4, false))
+            fprintf(stderr, "warning: cannot write %s\n", opt.screenshot.c_str());
+    }
+
+    // Drop warm-up frames from the summary (the GPU time of frame 0 is never used, see StatsRecorder).
+    const size_t skip = frame > 20 ? 5 : (frame > 1 ? 1 : 0);
+    const StatsRecorder::Summary sm = recorder.summary(skip);
+    printf("{\"mode\":\"%s\",\"frames\":%llu,\"gaussians\":%u,\"size\":[%d,%d],\"drawable\":[%d,%d],\"fullscreen\":%s,"
+           "\"eye_path\":\"%s\",\"sort\":\"%s\",\"extent_sigma\":%.4f,"
+           "\"vsync\":%s,\"hidden\":%s,\"mean_frame_ms\":%.3f,\"median_frame_ms\":%.3f,\"p95_frame_ms\":%.3f,"
+           "\"max_frame_ms\":%.3f,\"mean_cpu_ms\":%.3f,\"mean_gpu_ms\":%.3f,\"median_gpu_ms\":%.3f,\"fps_mean\":%.1f,"
+           "\"gl_renderer\":\"%s\"}\n",
+           bench ? "bench" : "interactive", static_cast<unsigned long long>(sm.frames), renderer.count(), rw, rh,
+           draw_w, draw_h, wc.fullscreen ? "true" : "false", source->status().c_str(), sortName(sort_mode), rp.extent_sigma, platform->vsyncActive() ? "true" : "false", hidden ? "true" : "false",
+           sm.mean_frame_ms, sm.median_frame_ms, sm.p95_frame_ms, sm.max_frame_ms, sm.mean_cpu_ms, sm.mean_gpu_ms,
+           sm.median_gpu_ms, sm.mean_frame_ms > 0 ? 1000.0 / sm.mean_frame_ms : 0.0, gl_renderer ? gl_renderer : "?");
+    return 0;
+}

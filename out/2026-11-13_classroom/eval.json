@@ -1,0 +1,1712 @@
+{
+ "model": "sfm_take02",
+ "baseline_run": "baseline",
+ "baseline_full_frame": {
+  "note": "uncropped baseline against whole images. holdout8 = every 8th take02 frame (inflated by neighbouring frames); take01 = all registered take01 frames (independent take, never trained on)",
+  "take02_holdout8": {
+   "frames": 38,
+   "psnr": 36.406,
+   "ssim": 0.9576
+  },
+  "take01_registered": {
+   "frames": 300,
+   "psnr": 26.053,
+   "ssim": 0.8815
+  }
+ },
+ "variant_eval": {
+  "frames": {
+   "registered": 300,
+   "strictly_inside_eye_volume_max": 0,
+   "used_extruded_eye_volume_max": 181,
+   "seated_band": 86,
+   "above_seated": 95
+  },
+  "membership_rule": "camera x / height inside the eye volume and anywhere between the screen plane and the far limit of the volume (capture cameras were held closer to the scene than the eye volume)",
+  "mask": "pixels where the cropped baseline has alpha > 0.99 (mean 0.49 of the image)",
+  "eye_volumes_status": "TBD (provisional)",
+  "importance_eyes_per_volume": 96,
+  "finetune_steps": 3000
+ },
+ "variants": [
+  {
+   "variant": "baseline",
+   "gaussians": 503144,
+   "sh_degree": 3,
+   "psnr": 24.177,
+   "ssim": 0.8626,
+   "psnr_seated_band": 23.506,
+   "psnr_above_seated": 24.785,
+   "ssim_seated_band": 0.834,
+   "ssim_above_seated": 0.8884,
+   "file_mb_fp32_ply": 124.8,
+   "file_mb_fp16_packed": 59.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 60.55,
+    "quads_per_pixel_sqrt5": 37.85,
+    "visible": 296538.78,
+    "sigma_px_p50": 2.3,
+    "sigma_px_p99": 20.7,
+    "quads_per_pixel_sqrt8_max_view": 73.81
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 1.94,
+    "sigma_max_mm_p90": 4.89,
+    "sigma_max_mm_p99": 17.44,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 251,
+    "opacity_lt_0.05": 121630,
+    "opacity_p50": 0.416
+   },
+   "note": "cropped baseline (SH3)",
+   "window_views": {
+    "psnr_vs_baseline": 60.0,
+    "ssim_vs_baseline": 1.0,
+    "psnr_seated_eyes": 60.0,
+    "psnr_standing_eyes": 60.0,
+    "psnr_worst_eye": 60.0
+   }
+  },
+  {
+   "variant": "opa_300k",
+   "gaussians": 300000,
+   "sh_degree": 3,
+   "psnr": 23.654,
+   "ssim": 0.8463,
+   "psnr_seated_band": 23.05,
+   "psnr_above_seated": 24.2,
+   "ssim_seated_band": 0.822,
+   "ssim_above_seated": 0.8684,
+   "file_mb_fp32_ply": 74.4,
+   "file_mb_fp16_packed": 35.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 41.09,
+    "quads_per_pixel_sqrt5": 25.68,
+    "visible": 167635.56,
+    "sigma_px_p50": 2.44,
+    "sigma_px_p99": 22.56,
+    "quads_per_pixel_sqrt8_max_view": 49.55
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.04,
+    "sigma_max_mm_p90": 5.3,
+    "sigma_max_mm_p99": 19.3,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 190,
+    "opacity_lt_0.05": 0,
+    "opacity_p50": 0.999
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 33.42,
+    "ssim_vs_baseline": 0.965,
+    "psnr_seated_eyes": 33.5,
+    "psnr_standing_eyes": 33.29,
+    "psnr_worst_eye": 32.48
+   }
+  },
+  {
+   "variant": "vv_300k",
+   "gaussians": 300000,
+   "sh_degree": 3,
+   "psnr": 22.959,
+   "ssim": 0.8511,
+   "psnr_seated_band": 22.502,
+   "psnr_above_seated": 23.372,
+   "ssim_seated_band": 0.8258,
+   "ssim_above_seated": 0.8739,
+   "file_mb_fp32_ply": 74.4,
+   "file_mb_fp16_packed": 35.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 54.85,
+    "quads_per_pixel_sqrt5": 34.28,
+    "visible": 197291.33,
+    "sigma_px_p50": 2.59,
+    "sigma_px_p99": 24.7,
+    "quads_per_pixel_sqrt8_max_view": 66.95
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.21,
+    "sigma_max_mm_p90": 6.13,
+    "sigma_max_mm_p99": 21.61,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 245,
+    "opacity_lt_0.05": 34518,
+    "opacity_p50": 0.544
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 60.0,
+    "ssim_vs_baseline": 1.0,
+    "psnr_seated_eyes": 60.0,
+    "psnr_standing_eyes": 60.0,
+    "psnr_worst_eye": 60.0
+   }
+  },
+  {
+   "variant": "vvsum_300k",
+   "gaussians": 300000,
+   "sh_degree": 3,
+   "psnr": 22.791,
+   "ssim": 0.8498,
+   "psnr_seated_band": 22.374,
+   "psnr_above_seated": 23.168,
+   "ssim_seated_band": 0.8251,
+   "ssim_above_seated": 0.8721,
+   "file_mb_fp32_ply": 74.4,
+   "file_mb_fp16_packed": 35.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 54.94,
+    "quads_per_pixel_sqrt5": 34.34,
+    "visible": 207273.56,
+    "sigma_px_p50": 2.49,
+    "sigma_px_p99": 24.19,
+    "quads_per_pixel_sqrt8_max_view": 67.42
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.16,
+    "sigma_max_mm_p90": 6.08,
+    "sigma_max_mm_p99": 21.53,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 244,
+    "opacity_lt_0.05": 42691,
+    "opacity_p50": 0.453
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 59.48,
+    "ssim_vs_baseline": 1.0,
+    "psnr_seated_eyes": 59.3,
+    "psnr_standing_eyes": 59.78,
+    "psnr_worst_eye": 50.15
+   }
+  },
+  {
+   "variant": "vvseat_300k",
+   "gaussians": 300000,
+   "sh_degree": 3,
+   "psnr": 22.342,
+   "ssim": 0.8456,
+   "psnr_seated_band": 22.023,
+   "psnr_above_seated": 22.631,
+   "ssim_seated_band": 0.822,
+   "ssim_above_seated": 0.867,
+   "file_mb_fp32_ply": 74.4,
+   "file_mb_fp16_packed": 35.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 54.58,
+    "quads_per_pixel_sqrt5": 34.11,
+    "visible": 198409.11,
+    "sigma_px_p50": 2.57,
+    "sigma_px_p99": 24.63,
+    "quads_per_pixel_sqrt8_max_view": 66.87
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.18,
+    "sigma_max_mm_p90": 6.05,
+    "sigma_max_mm_p99": 21.48,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 240,
+    "opacity_lt_0.05": 39096,
+    "opacity_p50": 0.504
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 57.03,
+    "ssim_vs_baseline": 0.9996,
+    "psnr_seated_eyes": 58.9,
+    "psnr_standing_eyes": 53.92,
+    "psnr_worst_eye": 34.38
+   }
+  },
+  {
+   "variant": "opa_200k",
+   "gaussians": 200000,
+   "sh_degree": 3,
+   "psnr": 20.529,
+   "ssim": 0.6922,
+   "psnr_seated_band": 19.973,
+   "psnr_above_seated": 21.032,
+   "ssim_seated_band": 0.6756,
+   "ssim_above_seated": 0.7073,
+   "file_mb_fp32_ply": 49.6,
+   "file_mb_fp16_packed": 23.6,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 24.41,
+    "quads_per_pixel_sqrt5": 15.26,
+    "visible": 94437.22,
+    "sigma_px_p50": 2.69,
+    "sigma_px_p99": 23.48,
+    "quads_per_pixel_sqrt8_max_view": 30.25
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.16,
+    "sigma_max_mm_p90": 5.33,
+    "sigma_max_mm_p99": 19.15,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 120,
+    "opacity_lt_0.05": 0,
+    "opacity_p50": 1.0
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 20.91,
+    "ssim_vs_baseline": 0.6805,
+    "psnr_seated_eyes": 21.63,
+    "psnr_standing_eyes": 19.7,
+    "psnr_worst_eye": 18.75
+   }
+  },
+  {
+   "variant": "vv_200k",
+   "gaussians": 200000,
+   "sh_degree": 3,
+   "psnr": 22.803,
+   "ssim": 0.8485,
+   "psnr_seated_band": 22.391,
+   "psnr_above_seated": 23.176,
+   "ssim_seated_band": 0.8243,
+   "ssim_above_seated": 0.8705,
+   "file_mb_fp32_ply": 49.6,
+   "file_mb_fp16_packed": 23.6,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 50.4,
+    "quads_per_pixel_sqrt5": 31.5,
+    "visible": 132517.22,
+    "sigma_px_p50": 2.97,
+    "sigma_px_p99": 28.78,
+    "quads_per_pixel_sqrt8_max_view": 61.32
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.53,
+    "sigma_max_mm_p90": 7.56,
+    "sigma_max_mm_p99": 25.71,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 244,
+    "opacity_lt_0.05": 8313,
+    "opacity_p50": 0.656
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 49.36,
+    "ssim_vs_baseline": 0.9992,
+    "psnr_seated_eyes": 49.78,
+    "psnr_standing_eyes": 48.64,
+    "psnr_worst_eye": 47.38
+   }
+  },
+  {
+   "variant": "vvsum_200k",
+   "gaussians": 200000,
+   "sh_degree": 3,
+   "psnr": 22.22,
+   "ssim": 0.8445,
+   "psnr_seated_band": 21.991,
+   "psnr_above_seated": 22.427,
+   "ssim_seated_band": 0.8219,
+   "ssim_above_seated": 0.8649,
+   "file_mb_fp32_ply": 49.6,
+   "file_mb_fp16_packed": 23.6,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 50.35,
+    "quads_per_pixel_sqrt5": 31.47,
+    "visible": 144199.56,
+    "sigma_px_p50": 2.77,
+    "sigma_px_p99": 27.76,
+    "quads_per_pixel_sqrt8_max_view": 61.74
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.42,
+    "sigma_max_mm_p90": 7.4,
+    "sigma_max_mm_p99": 25.58,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 240,
+    "opacity_lt_0.05": 12231,
+    "opacity_p50": 0.52
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 49.69,
+    "ssim_vs_baseline": 0.999,
+    "psnr_seated_eyes": 50.58,
+    "psnr_standing_eyes": 48.22,
+    "psnr_worst_eye": 36.23
+   }
+  },
+  {
+   "variant": "vvseat_200k",
+   "gaussians": 200000,
+   "sh_degree": 3,
+   "psnr": 22.065,
+   "ssim": 0.8419,
+   "psnr_seated_band": 21.859,
+   "psnr_above_seated": 22.252,
+   "ssim_seated_band": 0.82,
+   "ssim_above_seated": 0.8618,
+   "file_mb_fp32_ply": 49.6,
+   "file_mb_fp16_packed": 23.6,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 49.88,
+    "quads_per_pixel_sqrt5": 31.17,
+    "visible": 133092.56,
+    "sigma_px_p50": 2.92,
+    "sigma_px_p99": 28.68,
+    "quads_per_pixel_sqrt8_max_view": 60.96
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.48,
+    "sigma_max_mm_p90": 7.42,
+    "sigma_max_mm_p99": 25.63,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 240,
+    "opacity_lt_0.05": 10062,
+    "opacity_p50": 0.614
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 48.53,
+    "ssim_vs_baseline": 0.9988,
+    "psnr_seated_eyes": 50.47,
+    "psnr_standing_eyes": 45.29,
+    "psnr_worst_eye": 32.03
+   }
+  },
+  {
+   "variant": "opa_100k",
+   "gaussians": 100000,
+   "sh_degree": 3,
+   "psnr": 15.875,
+   "ssim": 0.4853,
+   "psnr_seated_band": 15.601,
+   "psnr_above_seated": 16.123,
+   "ssim_seated_band": 0.4763,
+   "ssim_above_seated": 0.4934,
+   "file_mb_fp32_ply": 24.8,
+   "file_mb_fp16_packed": 11.8,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 13.78,
+    "quads_per_pixel_sqrt5": 8.61,
+    "visible": 38252.22,
+    "sigma_px_p50": 3.47,
+    "sigma_px_p99": 28.52,
+    "quads_per_pixel_sqrt8_max_view": 17.31
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.45,
+    "sigma_max_mm_p90": 6.4,
+    "sigma_max_mm_p99": 22.52,
+    "sigma_max_mm_max": 177.9,
+    "n_sigma_gt_50mm": 89,
+    "opacity_lt_0.05": 0,
+    "opacity_p50": 1.0
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 16.96,
+    "ssim_vs_baseline": 0.4971,
+    "psnr_seated_eyes": 17.5,
+    "psnr_standing_eyes": 16.06,
+    "psnr_worst_eye": 15.52
+   }
+  },
+  {
+   "variant": "vv_100k",
+   "gaussians": 100000,
+   "sh_degree": 3,
+   "psnr": 22.012,
+   "ssim": 0.8187,
+   "psnr_seated_band": 21.741,
+   "psnr_above_seated": 22.258,
+   "ssim_seated_band": 0.8005,
+   "ssim_above_seated": 0.8352,
+   "file_mb_fp32_ply": 24.8,
+   "file_mb_fp16_packed": 11.8,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 43.91,
+    "quads_per_pixel_sqrt5": 27.45,
+    "visible": 64839.22,
+    "sigma_px_p50": 3.97,
+    "sigma_px_p99": 37.79,
+    "quads_per_pixel_sqrt8_max_view": 53.14
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 3.29,
+    "sigma_max_mm_p90": 11.0,
+    "sigma_max_mm_p99": 32.58,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 237,
+    "opacity_lt_0.05": 1971,
+    "opacity_p50": 0.758
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 35.14,
+    "ssim_vs_baseline": 0.9839,
+    "psnr_seated_eyes": 35.72,
+    "psnr_standing_eyes": 34.17,
+    "psnr_worst_eye": 32.87
+   }
+  },
+  {
+   "variant": "vvsum_100k",
+   "gaussians": 100000,
+   "sh_degree": 3,
+   "psnr": 20.486,
+   "ssim": 0.8136,
+   "psnr_seated_band": 20.712,
+   "psnr_above_seated": 20.283,
+   "ssim_seated_band": 0.7987,
+   "ssim_above_seated": 0.8271,
+   "file_mb_fp32_ply": 24.8,
+   "file_mb_fp16_packed": 11.8,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 43.36,
+    "quads_per_pixel_sqrt5": 27.1,
+    "visible": 74417.33,
+    "sigma_px_p50": 3.44,
+    "sigma_px_p99": 35.54,
+    "quads_per_pixel_sqrt8_max_view": 52.95
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.95,
+    "sigma_max_mm_p90": 10.52,
+    "sigma_max_mm_p99": 32.13,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 224,
+    "opacity_lt_0.05": 2223,
+    "opacity_p50": 0.577
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 36.17,
+    "ssim_vs_baseline": 0.9876,
+    "psnr_seated_eyes": 37.04,
+    "psnr_standing_eyes": 34.73,
+    "psnr_worst_eye": 26.09
+   }
+  },
+  {
+   "variant": "vvseat_100k",
+   "gaussians": 100000,
+   "sh_degree": 3,
+   "psnr": 21.066,
+   "ssim": 0.811,
+   "psnr_seated_band": 21.127,
+   "psnr_above_seated": 21.011,
+   "ssim_seated_band": 0.7966,
+   "ssim_above_seated": 0.8241,
+   "file_mb_fp32_ply": 24.8,
+   "file_mb_fp16_packed": 11.8,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 43.1,
+    "quads_per_pixel_sqrt5": 26.94,
+    "visible": 65188.0,
+    "sigma_px_p50": 3.85,
+    "sigma_px_p99": 37.58,
+    "quads_per_pixel_sqrt8_max_view": 52.47
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 3.19,
+    "sigma_max_mm_p90": 10.7,
+    "sigma_max_mm_p99": 32.42,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 234,
+    "opacity_lt_0.05": 2134,
+    "opacity_p50": 0.713
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 35.42,
+    "ssim_vs_baseline": 0.9853,
+    "psnr_seated_eyes": 36.47,
+    "psnr_standing_eyes": 33.66,
+    "psnr_worst_eye": 30.09
+   }
+  },
+  {
+   "variant": "opa_50k",
+   "gaussians": 50000,
+   "sh_degree": 3,
+   "psnr": 13.316,
+   "ssim": 0.3515,
+   "psnr_seated_band": 13.154,
+   "psnr_above_seated": 13.463,
+   "ssim_seated_band": 0.3467,
+   "ssim_above_seated": 0.3559,
+   "file_mb_fp32_ply": 12.4,
+   "file_mb_fp16_packed": 5.9,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 7.63,
+    "quads_per_pixel_sqrt5": 4.77,
+    "visible": 15720.0,
+    "sigma_px_p50": 4.05,
+    "sigma_px_p99": 35.61,
+    "quads_per_pixel_sqrt8_max_view": 9.89
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.59,
+    "sigma_max_mm_p90": 7.75,
+    "sigma_max_mm_p99": 27.05,
+    "sigma_max_mm_max": 177.9,
+    "n_sigma_gt_50mm": 74,
+    "opacity_lt_0.05": 0,
+    "opacity_p50": 1.0
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 14.68,
+    "ssim_vs_baseline": 0.3869,
+    "psnr_seated_eyes": 15.08,
+    "psnr_standing_eyes": 14.01,
+    "psnr_worst_eye": 13.45
+   }
+  },
+  {
+   "variant": "vv_50k",
+   "gaussians": 50000,
+   "sh_degree": 3,
+   "psnr": 19.775,
+   "ssim": 0.739,
+   "psnr_seated_band": 19.812,
+   "psnr_above_seated": 19.741,
+   "ssim_seated_band": 0.7301,
+   "ssim_above_seated": 0.7472,
+   "file_mb_fp32_ply": 12.4,
+   "file_mb_fp16_packed": 5.9,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 38.33,
+    "quads_per_pixel_sqrt5": 23.96,
+    "visible": 31062.33,
+    "sigma_px_p50": 5.69,
+    "sigma_px_p99": 48.0,
+    "quads_per_pixel_sqrt8_max_view": 46.19
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 4.56,
+    "sigma_max_mm_p90": 15.63,
+    "sigma_max_mm_p99": 39.29,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 221,
+    "opacity_lt_0.05": 860,
+    "opacity_p50": 0.821
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 27.69,
+    "ssim_vs_baseline": 0.939,
+    "psnr_seated_eyes": 28.2,
+    "psnr_standing_eyes": 26.85,
+    "psnr_worst_eye": 25.58
+   }
+  },
+  {
+   "variant": "vvsum_50k",
+   "gaussians": 50000,
+   "sh_degree": 3,
+   "psnr": 18.429,
+   "ssim": 0.7429,
+   "psnr_seated_band": 18.843,
+   "psnr_above_seated": 18.054,
+   "ssim_seated_band": 0.7389,
+   "ssim_above_seated": 0.7466,
+   "file_mb_fp32_ply": 12.4,
+   "file_mb_fp16_packed": 5.9,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 37.51,
+    "quads_per_pixel_sqrt5": 23.44,
+    "visible": 37239.0,
+    "sigma_px_p50": 4.52,
+    "sigma_px_p99": 44.7,
+    "quads_per_pixel_sqrt8_max_view": 45.77
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 3.85,
+    "sigma_max_mm_p90": 14.8,
+    "sigma_max_mm_p99": 38.5,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 203,
+    "opacity_lt_0.05": 954,
+    "opacity_p50": 0.619
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 28.7,
+    "ssim_vs_baseline": 0.9521,
+    "psnr_seated_eyes": 29.46,
+    "psnr_standing_eyes": 27.41,
+    "psnr_worst_eye": 22.6
+   }
+  },
+  {
+   "variant": "vvseat_50k",
+   "gaussians": 50000,
+   "sh_degree": 3,
+   "psnr": 18.928,
+   "ssim": 0.7303,
+   "psnr_seated_band": 19.255,
+   "psnr_above_seated": 18.632,
+   "ssim_seated_band": 0.7275,
+   "ssim_above_seated": 0.7328,
+   "file_mb_fp32_ply": 12.4,
+   "file_mb_fp16_packed": 5.9,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 37.44,
+    "quads_per_pixel_sqrt5": 23.4,
+    "visible": 31195.11,
+    "sigma_px_p50": 5.43,
+    "sigma_px_p99": 47.81,
+    "quads_per_pixel_sqrt8_max_view": 45.53
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 4.36,
+    "sigma_max_mm_p90": 15.26,
+    "sigma_max_mm_p99": 38.97,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 216,
+    "opacity_lt_0.05": 956,
+    "opacity_p50": 0.782
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 27.89,
+    "ssim_vs_baseline": 0.9426,
+    "psnr_seated_eyes": 28.73,
+    "psnr_standing_eyes": 26.49,
+    "psnr_worst_eye": 25.32
+   }
+  },
+  {
+   "variant": "sh1_trunc",
+   "gaussians": 503144,
+   "sh_degree": 1,
+   "psnr": 23.509,
+   "ssim": 0.8439,
+   "psnr_seated_band": 22.881,
+   "psnr_above_seated": 24.078,
+   "ssim_seated_band": 0.8173,
+   "ssim_above_seated": 0.868,
+   "file_mb_fp32_ply": 52.3,
+   "file_mb_fp16_packed": 23.1,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 60.55,
+    "quads_per_pixel_sqrt5": 37.85,
+    "visible": 296538.78,
+    "sigma_px_p50": 2.3,
+    "sigma_px_p99": 20.7,
+    "quads_per_pixel_sqrt8_max_view": 73.81
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 1.94,
+    "sigma_max_mm_p90": 4.89,
+    "sigma_max_mm_p99": 17.44,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 251,
+    "opacity_lt_0.05": 121630,
+    "opacity_p50": 0.416
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 29.3,
+    "ssim_vs_baseline": 0.9598,
+    "psnr_seated_eyes": 29.1,
+    "psnr_standing_eyes": 29.64,
+    "psnr_worst_eye": 27.26
+   }
+  },
+  {
+   "variant": "sh0_trunc",
+   "gaussians": 503144,
+   "sh_degree": 0,
+   "psnr": 23.31,
+   "ssim": 0.8381,
+   "psnr_seated_band": 22.689,
+   "psnr_above_seated": 23.872,
+   "ssim_seated_band": 0.8112,
+   "ssim_above_seated": 0.8625,
+   "file_mb_fp32_ply": 34.2,
+   "file_mb_fp16_packed": 14.1,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 60.55,
+    "quads_per_pixel_sqrt5": 37.85,
+    "visible": 296538.78,
+    "sigma_px_p50": 2.3,
+    "sigma_px_p99": 20.7,
+    "quads_per_pixel_sqrt8_max_view": 73.81
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 1.94,
+    "sigma_max_mm_p90": 4.89,
+    "sigma_max_mm_p99": 17.44,
+    "sigma_max_mm_max": 213.9,
+    "n_sigma_gt_50mm": 251,
+    "opacity_lt_0.05": 121630,
+    "opacity_p50": 0.416
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 28.22,
+    "ssim_vs_baseline": 0.9495,
+    "psnr_seated_eyes": 28.11,
+    "psnr_standing_eyes": 28.41,
+    "psnr_worst_eye": 26.44
+   }
+  },
+  {
+   "variant": "fp16",
+   "gaussians": 503144,
+   "sh_degree": 3,
+   "psnr": 24.168,
+   "ssim": 0.8621,
+   "psnr_seated_band": 23.499,
+   "psnr_above_seated": 24.774,
+   "ssim_seated_band": 0.8336,
+   "ssim_above_seated": 0.8879,
+   "file_mb_fp32_ply": 124.8,
+   "file_mb_fp16_packed": 59.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 60.55,
+    "quads_per_pixel_sqrt5": 37.85,
+    "visible": 296534.56,
+    "sigma_px_p50": 2.3,
+    "sigma_px_p99": 20.7,
+    "quads_per_pixel_sqrt8_max_view": 73.81
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 1.94,
+    "sigma_max_mm_p90": 4.89,
+    "sigma_max_mm_p99": 17.41,
+    "sigma_max_mm_max": 214.0,
+    "n_sigma_gt_50mm": 251,
+    "opacity_lt_0.05": 121635,
+    "opacity_p50": 0.416
+   },
+   "note": "",
+   "window_views": {
+    "psnr_vs_baseline": 48.23,
+    "ssim_vs_baseline": 0.9987,
+    "psnr_seated_eyes": 48.01,
+    "psnr_standing_eyes": 48.6,
+    "psnr_worst_eye": 44.95
+   }
+  },
+  {
+   "variant": "clean",
+   "gaussians": 381281,
+   "sh_degree": 3,
+   "psnr": 23.91,
+   "ssim": 0.8568,
+   "psnr_seated_band": 23.221,
+   "psnr_above_seated": 24.534,
+   "ssim_seated_band": 0.8286,
+   "ssim_above_seated": 0.8823,
+   "file_mb_fp32_ply": 94.6,
+   "file_mb_fp16_packed": 45.0,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 50.96,
+    "quads_per_pixel_sqrt5": 31.85,
+    "visible": 223341.33,
+    "sigma_px_p50": 2.38,
+    "sigma_px_p99": 22.05,
+    "quads_per_pixel_sqrt8_max_view": 60.31
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.0,
+    "sigma_max_mm_p90": 5.29,
+    "sigma_max_mm_p99": 18.52,
+    "sigma_max_mm_max": 50.0,
+    "n_sigma_gt_50mm": 0,
+    "opacity_lt_0.05": 0,
+    "opacity_p50": 0.967
+   },
+   "note": "removed 121630 with opacity < 0.05 and 233 more with sigma > 50 mm",
+   "window_views": {
+    "psnr_vs_baseline": 37.23,
+    "ssim_vs_baseline": 0.9846,
+    "psnr_seated_eyes": 35.73,
+    "psnr_standing_eyes": 39.73,
+    "psnr_worst_eye": 34.34
+   }
+  },
+  {
+   "variant": "sh1_ft",
+   "gaussians": 503144,
+   "sh_degree": 1,
+   "psnr": 23.87,
+   "ssim": 0.85,
+   "psnr_seated_band": 23.27,
+   "psnr_above_seated": 24.414,
+   "ssim_seated_band": 0.8224,
+   "ssim_above_seated": 0.8749,
+   "file_mb_fp32_ply": 52.3,
+   "file_mb_fp16_packed": 23.1,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 61.16,
+    "quads_per_pixel_sqrt5": 38.23,
+    "visible": 295526.56,
+    "sigma_px_p50": 2.33,
+    "sigma_px_p99": 21.07,
+    "quads_per_pixel_sqrt8_max_view": 75.25
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 1.96,
+    "sigma_max_mm_p90": 5.03,
+    "sigma_max_mm_p99": 17.86,
+    "sigma_max_mm_max": 212.4,
+    "n_sigma_gt_50mm": 276,
+    "opacity_lt_0.05": 110950,
+    "opacity_p50": 0.378
+   },
+   "note": "sh1_trunc, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 25.14,
+    "ssim_vs_baseline": 0.867,
+    "psnr_seated_eyes": 25.87,
+    "psnr_standing_eyes": 23.93,
+    "psnr_worst_eye": 22.86
+   }
+  },
+  {
+   "variant": "sh0_ft",
+   "gaussians": 503144,
+   "sh_degree": 0,
+   "psnr": 23.736,
+   "ssim": 0.8455,
+   "psnr_seated_band": 23.121,
+   "psnr_above_seated": 24.292,
+   "ssim_seated_band": 0.8168,
+   "ssim_above_seated": 0.8715,
+   "file_mb_fp32_ply": 34.2,
+   "file_mb_fp16_packed": 14.1,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 61.38,
+    "quads_per_pixel_sqrt5": 38.36,
+    "visible": 295328.89,
+    "sigma_px_p50": 2.33,
+    "sigma_px_p99": 21.12,
+    "quads_per_pixel_sqrt8_max_view": 75.52
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 1.96,
+    "sigma_max_mm_p90": 5.04,
+    "sigma_max_mm_p99": 17.89,
+    "sigma_max_mm_max": 218.7,
+    "n_sigma_gt_50mm": 285,
+    "opacity_lt_0.05": 111687,
+    "opacity_p50": 0.367
+   },
+   "note": "sh0_trunc, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 24.47,
+    "ssim_vs_baseline": 0.8477,
+    "psnr_seated_eyes": 25.18,
+    "psnr_standing_eyes": 23.29,
+    "psnr_worst_eye": 22.23
+   }
+  },
+  {
+   "variant": "vv_300k_ft",
+   "gaussians": 300000,
+   "sh_degree": 3,
+   "psnr": 23.799,
+   "ssim": 0.8572,
+   "psnr_seated_band": 23.208,
+   "psnr_above_seated": 24.334,
+   "ssim_seated_band": 0.8306,
+   "ssim_above_seated": 0.8812,
+   "file_mb_fp32_ply": 74.4,
+   "file_mb_fp16_packed": 35.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 55.93,
+    "quads_per_pixel_sqrt5": 34.95,
+    "visible": 197287.22,
+    "sigma_px_p50": 2.63,
+    "sigma_px_p99": 25.11,
+    "quads_per_pixel_sqrt8_max_view": 68.25
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.24,
+    "sigma_max_mm_p90": 6.28,
+    "sigma_max_mm_p99": 22.04,
+    "sigma_max_mm_max": 210.3,
+    "n_sigma_gt_50mm": 280,
+    "opacity_lt_0.05": 28618,
+    "opacity_p50": 0.529
+   },
+   "note": "vv_300k, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 38.91,
+    "ssim_vs_baseline": 0.9903,
+    "psnr_seated_eyes": 39.59,
+    "psnr_standing_eyes": 37.78,
+    "psnr_worst_eye": 34.68
+   }
+  },
+  {
+   "variant": "opa_300k_ft",
+   "gaussians": 300000,
+   "sh_degree": 3,
+   "psnr": 24.162,
+   "ssim": 0.8612,
+   "psnr_seated_band": 23.496,
+   "psnr_above_seated": 24.764,
+   "ssim_seated_band": 0.8333,
+   "ssim_above_seated": 0.8866,
+   "file_mb_fp32_ply": 74.4,
+   "file_mb_fp16_packed": 35.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 43.67,
+    "quads_per_pixel_sqrt5": 27.29,
+    "visible": 167646.22,
+    "sigma_px_p50": 2.5,
+    "sigma_px_p99": 23.47,
+    "quads_per_pixel_sqrt8_max_view": 52.51
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.07,
+    "sigma_max_mm_p90": 5.48,
+    "sigma_max_mm_p99": 20.03,
+    "sigma_max_mm_max": 291.3,
+    "n_sigma_gt_50mm": 222,
+    "opacity_lt_0.05": 82,
+    "opacity_p50": 0.999
+   },
+   "note": "opa_300k, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 34.26,
+    "ssim_vs_baseline": 0.9702,
+    "psnr_seated_eyes": 34.45,
+    "psnr_standing_eyes": 33.95,
+    "psnr_worst_eye": 33.43
+   }
+  },
+  {
+   "variant": "vv_300k_sh1_ft",
+   "gaussians": 300000,
+   "sh_degree": 1,
+   "psnr": 23.549,
+   "ssim": 0.8445,
+   "psnr_seated_band": 23.034,
+   "psnr_above_seated": 24.016,
+   "ssim_seated_band": 0.8191,
+   "ssim_above_seated": 0.8674,
+   "file_mb_fp32_ply": 31.2,
+   "file_mb_fp16_packed": 13.8,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 55.37,
+    "quads_per_pixel_sqrt5": 34.61,
+    "visible": 197227.0,
+    "sigma_px_p50": 2.61,
+    "sigma_px_p99": 24.97,
+    "quads_per_pixel_sqrt8_max_view": 68.22
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.23,
+    "sigma_max_mm_p90": 6.31,
+    "sigma_max_mm_p99": 22.34,
+    "sigma_max_mm_max": 240.5,
+    "n_sigma_gt_50mm": 279,
+    "opacity_lt_0.05": 31311,
+    "opacity_p50": 0.484
+   },
+   "note": "vv_300k + SH1, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 25.12,
+    "ssim_vs_baseline": 0.8666,
+    "psnr_seated_eyes": 25.84,
+    "psnr_standing_eyes": 23.92,
+    "psnr_worst_eye": 22.88
+   }
+  },
+  {
+   "variant": "vv_300k_sh0_ft",
+   "gaussians": 300000,
+   "sh_degree": 0,
+   "psnr": 23.429,
+   "ssim": 0.8401,
+   "psnr_seated_band": 22.898,
+   "psnr_above_seated": 23.91,
+   "ssim_seated_band": 0.8135,
+   "ssim_above_seated": 0.8642,
+   "file_mb_fp32_ply": 20.4,
+   "file_mb_fp16_packed": 8.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 55.58,
+    "quads_per_pixel_sqrt5": 34.74,
+    "visible": 197198.56,
+    "sigma_px_p50": 2.61,
+    "sigma_px_p99": 25.05,
+    "quads_per_pixel_sqrt8_max_view": 68.44
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.23,
+    "sigma_max_mm_p90": 6.33,
+    "sigma_max_mm_p99": 22.42,
+    "sigma_max_mm_max": 226.2,
+    "n_sigma_gt_50mm": 287,
+    "opacity_lt_0.05": 32266,
+    "opacity_p50": 0.468
+   },
+   "note": "vv_300k + SH0, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 24.44,
+    "ssim_vs_baseline": 0.8475,
+    "psnr_seated_eyes": 25.15,
+    "psnr_standing_eyes": 23.27,
+    "psnr_worst_eye": 22.24
+   }
+  },
+  {
+   "variant": "vv_200k_ft",
+   "gaussians": 200000,
+   "sh_degree": 3,
+   "psnr": 23.716,
+   "ssim": 0.8565,
+   "psnr_seated_band": 23.142,
+   "psnr_above_seated": 24.235,
+   "ssim_seated_band": 0.8304,
+   "ssim_above_seated": 0.8802,
+   "file_mb_fp32_ply": 49.6,
+   "file_mb_fp16_packed": 23.6,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 51.61,
+    "quads_per_pixel_sqrt5": 32.26,
+    "visible": 132509.89,
+    "sigma_px_p50": 3.04,
+    "sigma_px_p99": 29.3,
+    "quads_per_pixel_sqrt8_max_view": 62.79
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.58,
+    "sigma_max_mm_p90": 7.77,
+    "sigma_max_mm_p99": 26.32,
+    "sigma_max_mm_max": 214.6,
+    "n_sigma_gt_50mm": 283,
+    "opacity_lt_0.05": 6185,
+    "opacity_p50": 0.649
+   },
+   "note": "vv_200k, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 38.27,
+    "ssim_vs_baseline": 0.9892,
+    "psnr_seated_eyes": 38.91,
+    "psnr_standing_eyes": 37.2,
+    "psnr_worst_eye": 34.41
+   }
+  },
+  {
+   "variant": "opa_200k_ft",
+   "gaussians": 200000,
+   "sh_degree": 3,
+   "psnr": 23.857,
+   "ssim": 0.8367,
+   "psnr_seated_band": 23.138,
+   "psnr_above_seated": 24.508,
+   "ssim_seated_band": 0.8066,
+   "ssim_above_seated": 0.8639,
+   "file_mb_fp32_ply": 49.6,
+   "file_mb_fp16_packed": 23.6,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 30.12,
+    "quads_per_pixel_sqrt5": 18.83,
+    "visible": 94449.33,
+    "sigma_px_p50": 2.88,
+    "sigma_px_p99": 26.18,
+    "quads_per_pixel_sqrt8_max_view": 36.54
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.22,
+    "sigma_max_mm_p90": 5.74,
+    "sigma_max_mm_p99": 21.04,
+    "sigma_max_mm_max": 217.0,
+    "n_sigma_gt_50mm": 188,
+    "opacity_lt_0.05": 268,
+    "opacity_p50": 1.0
+   },
+   "note": "opa_200k, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 23.85,
+    "ssim_vs_baseline": 0.7947,
+    "psnr_seated_eyes": 24.61,
+    "psnr_standing_eyes": 22.57,
+    "psnr_worst_eye": 21.92
+   }
+  },
+  {
+   "variant": "vv_200k_sh1_ft",
+   "gaussians": 200000,
+   "sh_degree": 1,
+   "psnr": 23.465,
+   "ssim": 0.8438,
+   "psnr_seated_band": 22.959,
+   "psnr_above_seated": 23.922,
+   "ssim_seated_band": 0.8188,
+   "ssim_above_seated": 0.8665,
+   "file_mb_fp32_ply": 20.8,
+   "file_mb_fp16_packed": 9.2,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 50.99,
+    "quads_per_pixel_sqrt5": 31.87,
+    "visible": 132491.78,
+    "sigma_px_p50": 3.01,
+    "sigma_px_p99": 29.3,
+    "quads_per_pixel_sqrt8_max_view": 62.65
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.57,
+    "sigma_max_mm_p90": 7.83,
+    "sigma_max_mm_p99": 26.44,
+    "sigma_max_mm_max": 233.4,
+    "n_sigma_gt_50mm": 283,
+    "opacity_lt_0.05": 7831,
+    "opacity_p50": 0.6
+   },
+   "note": "vv_200k + SH1, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 25.1,
+    "ssim_vs_baseline": 0.866,
+    "psnr_seated_eyes": 25.82,
+    "psnr_standing_eyes": 23.91,
+    "psnr_worst_eye": 22.89
+   }
+  },
+  {
+   "variant": "vv_200k_sh0_ft",
+   "gaussians": 200000,
+   "sh_degree": 0,
+   "psnr": 23.364,
+   "ssim": 0.8395,
+   "psnr_seated_band": 22.841,
+   "psnr_above_seated": 23.838,
+   "ssim_seated_band": 0.8132,
+   "ssim_above_seated": 0.8633,
+   "file_mb_fp32_ply": 13.6,
+   "file_mb_fp16_packed": 5.6,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 51.18,
+    "quads_per_pixel_sqrt5": 31.99,
+    "visible": 132486.0,
+    "sigma_px_p50": 3.01,
+    "sigma_px_p99": 29.45,
+    "quads_per_pixel_sqrt8_max_view": 62.86
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.57,
+    "sigma_max_mm_p90": 7.83,
+    "sigma_max_mm_p99": 26.55,
+    "sigma_max_mm_max": 246.4,
+    "n_sigma_gt_50mm": 283,
+    "opacity_lt_0.05": 8281,
+    "opacity_p50": 0.581
+   },
+   "note": "vv_200k + SH0, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 24.41,
+    "ssim_vs_baseline": 0.8465,
+    "psnr_seated_eyes": 25.11,
+    "psnr_standing_eyes": 23.25,
+    "psnr_worst_eye": 22.25
+   }
+  },
+  {
+   "variant": "vv_100k_ft",
+   "gaussians": 100000,
+   "sh_degree": 3,
+   "psnr": 23.654,
+   "ssim": 0.8539,
+   "psnr_seated_band": 23.095,
+   "psnr_above_seated": 24.161,
+   "ssim_seated_band": 0.8285,
+   "ssim_above_seated": 0.877,
+   "file_mb_fp32_ply": 24.8,
+   "file_mb_fp16_packed": 11.8,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 45.44,
+    "quads_per_pixel_sqrt5": 28.4,
+    "visible": 64823.33,
+    "sigma_px_p50": 4.22,
+    "sigma_px_p99": 38.52,
+    "quads_per_pixel_sqrt8_max_view": 55.0
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 3.49,
+    "sigma_max_mm_p90": 11.45,
+    "sigma_max_mm_p99": 33.41,
+    "sigma_max_mm_max": 216.5,
+    "n_sigma_gt_50mm": 271,
+    "opacity_lt_0.05": 1577,
+    "opacity_p50": 0.786
+   },
+   "note": "vv_100k, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 36.06,
+    "ssim_vs_baseline": 0.9823,
+    "psnr_seated_eyes": 36.47,
+    "psnr_standing_eyes": 35.38,
+    "psnr_worst_eye": 32.6
+   }
+  },
+  {
+   "variant": "opa_100k_ft",
+   "gaussians": 100000,
+   "sh_degree": 3,
+   "psnr": 22.628,
+   "ssim": 0.7866,
+   "psnr_seated_band": 21.813,
+   "psnr_above_seated": 23.366,
+   "ssim_seated_band": 0.752,
+   "ssim_above_seated": 0.8179,
+   "file_mb_fp32_ply": 24.8,
+   "file_mb_fp16_packed": 11.8,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 20.19,
+    "quads_per_pixel_sqrt5": 12.62,
+    "visible": 38261.11,
+    "sigma_px_p50": 3.88,
+    "sigma_px_p99": 34.9,
+    "quads_per_pixel_sqrt8_max_view": 24.63
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.58,
+    "sigma_max_mm_p90": 7.36,
+    "sigma_max_mm_p99": 26.31,
+    "sigma_max_mm_max": 182.0,
+    "n_sigma_gt_50mm": 181,
+    "opacity_lt_0.05": 173,
+    "opacity_p50": 1.0
+   },
+   "note": "opa_100k, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 21.33,
+    "ssim_vs_baseline": 0.7109,
+    "psnr_seated_eyes": 21.88,
+    "psnr_standing_eyes": 20.41,
+    "psnr_worst_eye": 19.6
+   }
+  },
+  {
+   "variant": "vv_100k_sh1_ft",
+   "gaussians": 100000,
+   "sh_degree": 1,
+   "psnr": 23.375,
+   "ssim": 0.8415,
+   "psnr_seated_band": 22.859,
+   "psnr_above_seated": 23.842,
+   "ssim_seated_band": 0.8169,
+   "ssim_above_seated": 0.8638,
+   "file_mb_fp32_ply": 10.4,
+   "file_mb_fp16_packed": 4.6,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 44.75,
+    "quads_per_pixel_sqrt5": 27.97,
+    "visible": 64818.0,
+    "sigma_px_p50": 4.14,
+    "sigma_px_p99": 38.21,
+    "quads_per_pixel_sqrt8_max_view": 54.82
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 3.45,
+    "sigma_max_mm_p90": 11.53,
+    "sigma_max_mm_p99": 33.64,
+    "sigma_max_mm_max": 219.0,
+    "n_sigma_gt_50mm": 275,
+    "opacity_lt_0.05": 1980,
+    "opacity_p50": 0.746
+   },
+   "note": "vv_100k + SH1, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 24.95,
+    "ssim_vs_baseline": 0.8612,
+    "psnr_seated_eyes": 25.63,
+    "psnr_standing_eyes": 23.8,
+    "psnr_worst_eye": 22.82
+   }
+  },
+  {
+   "variant": "vv_100k_sh0_ft",
+   "gaussians": 100000,
+   "sh_degree": 0,
+   "psnr": 23.27,
+   "ssim": 0.8371,
+   "psnr_seated_band": 22.736,
+   "psnr_above_seated": 23.754,
+   "ssim_seated_band": 0.8112,
+   "ssim_above_seated": 0.8606,
+   "file_mb_fp32_ply": 6.8,
+   "file_mb_fp16_packed": 2.8,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 44.95,
+    "quads_per_pixel_sqrt5": 28.09,
+    "visible": 64809.67,
+    "sigma_px_p50": 4.14,
+    "sigma_px_p99": 38.34,
+    "quads_per_pixel_sqrt8_max_view": 55.0
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 3.45,
+    "sigma_max_mm_p90": 11.52,
+    "sigma_max_mm_p99": 33.73,
+    "sigma_max_mm_max": 231.0,
+    "n_sigma_gt_50mm": 279,
+    "opacity_lt_0.05": 2106,
+    "opacity_p50": 0.726
+   },
+   "note": "vv_100k + SH0, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 24.29,
+    "ssim_vs_baseline": 0.8419,
+    "psnr_seated_eyes": 24.96,
+    "psnr_standing_eyes": 23.18,
+    "psnr_worst_eye": 22.21
+   }
+  },
+  {
+   "variant": "vv_50k_ft",
+   "gaussians": 50000,
+   "sh_degree": 3,
+   "psnr": 23.26,
+   "ssim": 0.8416,
+   "psnr_seated_band": 22.773,
+   "psnr_above_seated": 23.702,
+   "ssim_seated_band": 0.817,
+   "ssim_above_seated": 0.864,
+   "file_mb_fp32_ply": 12.4,
+   "file_mb_fp16_packed": 5.9,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 40.14,
+    "quads_per_pixel_sqrt5": 25.09,
+    "visible": 31050.44,
+    "sigma_px_p50": 6.34,
+    "sigma_px_p99": 49.72,
+    "quads_per_pixel_sqrt8_max_view": 48.29
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 5.1,
+    "sigma_max_mm_p90": 16.44,
+    "sigma_max_mm_p99": 41.14,
+    "sigma_max_mm_max": 271.1,
+    "n_sigma_gt_50mm": 259,
+    "opacity_lt_0.05": 767,
+    "opacity_p50": 0.885
+   },
+   "note": "vv_50k, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 32.75,
+    "ssim_vs_baseline": 0.9641,
+    "psnr_seated_eyes": 32.98,
+    "psnr_standing_eyes": 32.36,
+    "psnr_worst_eye": 30.87
+   }
+  },
+  {
+   "variant": "opa_50k_ft",
+   "gaussians": 50000,
+   "sh_degree": 3,
+   "psnr": 20.425,
+   "ssim": 0.6957,
+   "psnr_seated_band": 19.751,
+   "psnr_above_seated": 21.035,
+   "ssim_seated_band": 0.6606,
+   "ssim_above_seated": 0.7275,
+   "file_mb_fp32_ply": 12.4,
+   "file_mb_fp16_packed": 5.9,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 13.94,
+    "quads_per_pixel_sqrt5": 8.72,
+    "visible": 15719.33,
+    "sigma_px_p50": 4.63,
+    "sigma_px_p99": 50.58,
+    "quads_per_pixel_sqrt8_max_view": 17.34
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.72,
+    "sigma_max_mm_p90": 9.58,
+    "sigma_max_mm_p99": 33.91,
+    "sigma_max_mm_max": 306.3,
+    "n_sigma_gt_50mm": 192,
+    "opacity_lt_0.05": 60,
+    "opacity_p50": 1.0
+   },
+   "note": "opa_50k, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 19.33,
+    "ssim_vs_baseline": 0.6283,
+    "psnr_seated_eyes": 19.73,
+    "psnr_standing_eyes": 18.67,
+    "psnr_worst_eye": 18.04
+   }
+  },
+  {
+   "variant": "vv_50k_sh1_ft",
+   "gaussians": 50000,
+   "sh_degree": 1,
+   "psnr": 22.989,
+   "ssim": 0.8302,
+   "psnr_seated_band": 22.551,
+   "psnr_above_seated": 23.385,
+   "ssim_seated_band": 0.806,
+   "ssim_above_seated": 0.852,
+   "file_mb_fp32_ply": 5.2,
+   "file_mb_fp16_packed": 2.3,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 39.33,
+    "quads_per_pixel_sqrt5": 24.58,
+    "visible": 31048.78,
+    "sigma_px_p50": 6.26,
+    "sigma_px_p99": 48.67,
+    "quads_per_pixel_sqrt8_max_view": 47.92
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 5.05,
+    "sigma_max_mm_p90": 16.45,
+    "sigma_max_mm_p99": 41.41,
+    "sigma_max_mm_max": 249.4,
+    "n_sigma_gt_50mm": 257,
+    "opacity_lt_0.05": 954,
+    "opacity_p50": 0.86
+   },
+   "note": "vv_50k + SH1, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 24.58,
+    "ssim_vs_baseline": 0.8477,
+    "psnr_seated_eyes": 25.23,
+    "psnr_standing_eyes": 23.5,
+    "psnr_worst_eye": 22.64
+   }
+  },
+  {
+   "variant": "vv_50k_sh0_ft",
+   "gaussians": 50000,
+   "sh_degree": 0,
+   "psnr": 22.893,
+   "ssim": 0.8257,
+   "psnr_seated_band": 22.441,
+   "psnr_above_seated": 23.303,
+   "ssim_seated_band": 0.8002,
+   "ssim_above_seated": 0.8488,
+   "file_mb_fp32_ply": 3.4,
+   "file_mb_fp16_packed": 1.4,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 39.51,
+    "quads_per_pixel_sqrt5": 24.69,
+    "visible": 31047.56,
+    "sigma_px_p50": 6.25,
+    "sigma_px_p99": 48.93,
+    "quads_per_pixel_sqrt8_max_view": 48.14
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 5.05,
+    "sigma_max_mm_p90": 16.45,
+    "sigma_max_mm_p99": 41.43,
+    "sigma_max_mm_max": 237.0,
+    "n_sigma_gt_50mm": 255,
+    "opacity_lt_0.05": 1003,
+    "opacity_p50": 0.843
+   },
+   "note": "vv_50k + SH0, 3000-step fine-tune (background frozen)",
+   "window_views": {
+    "psnr_vs_baseline": 23.98,
+    "ssim_vs_baseline": 0.8289,
+    "psnr_seated_eyes": 24.62,
+    "psnr_standing_eyes": 22.92,
+    "psnr_worst_eye": 22.05
+   }
+  },
+  {
+   "variant": "vv_300k_sh1_ft_fp16",
+   "gaussians": 300000,
+   "sh_degree": 1,
+   "psnr": 23.547,
+   "ssim": 0.8439,
+   "psnr_seated_band": 23.03,
+   "psnr_above_seated": 24.016,
+   "ssim_seated_band": 0.8186,
+   "ssim_above_seated": 0.8669,
+   "file_mb_fp32_ply": 31.2,
+   "file_mb_fp16_packed": 13.8,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 55.35,
+    "quads_per_pixel_sqrt5": 34.6,
+    "visible": 197220.0,
+    "sigma_px_p50": 2.61,
+    "sigma_px_p99": 24.97,
+    "quads_per_pixel_sqrt8_max_view": 68.19
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.23,
+    "sigma_max_mm_p90": 6.31,
+    "sigma_max_mm_p99": 22.35,
+    "sigma_max_mm_max": 240.6,
+    "n_sigma_gt_50mm": 278,
+    "opacity_lt_0.05": 31315,
+    "opacity_p50": 0.484
+   },
+   "note": "fp16 round trip of vv_300k_sh1_ft",
+   "window_views": {
+    "psnr_vs_baseline": 25.11,
+    "ssim_vs_baseline": 0.8661,
+    "psnr_seated_eyes": 25.83,
+    "psnr_standing_eyes": 23.91,
+    "psnr_worst_eye": 22.88
+   }
+  },
+  {
+   "variant": "vv_200k_sh1_ft_fp16",
+   "gaussians": 200000,
+   "sh_degree": 1,
+   "psnr": 23.458,
+   "ssim": 0.8433,
+   "psnr_seated_band": 22.953,
+   "psnr_above_seated": 23.914,
+   "ssim_seated_band": 0.8183,
+   "ssim_above_seated": 0.866,
+   "file_mb_fp32_ply": 20.8,
+   "file_mb_fp16_packed": 9.2,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 50.97,
+    "quads_per_pixel_sqrt5": 31.86,
+    "visible": 132490.22,
+    "sigma_px_p50": 3.01,
+    "sigma_px_p99": 29.29,
+    "quads_per_pixel_sqrt8_max_view": 62.63
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 2.57,
+    "sigma_max_mm_p90": 7.82,
+    "sigma_max_mm_p99": 26.44,
+    "sigma_max_mm_max": 233.4,
+    "n_sigma_gt_50mm": 282,
+    "opacity_lt_0.05": 7834,
+    "opacity_p50": 0.6
+   },
+   "note": "fp16 round trip of vv_200k_sh1_ft",
+   "window_views": {
+    "psnr_vs_baseline": 25.09,
+    "ssim_vs_baseline": 0.8656,
+    "psnr_seated_eyes": 25.81,
+    "psnr_standing_eyes": 23.9,
+    "psnr_worst_eye": 22.88
+   }
+  },
+  {
+   "variant": "vv_100k_sh1_ft_fp16",
+   "gaussians": 100000,
+   "sh_degree": 1,
+   "psnr": 23.367,
+   "ssim": 0.8409,
+   "psnr_seated_band": 22.852,
+   "psnr_above_seated": 23.834,
+   "ssim_seated_band": 0.8163,
+   "ssim_above_seated": 0.8631,
+   "file_mb_fp32_ply": 10.4,
+   "file_mb_fp16_packed": 4.6,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 44.74,
+    "quads_per_pixel_sqrt5": 27.96,
+    "visible": 64818.67,
+    "sigma_px_p50": 4.14,
+    "sigma_px_p99": 38.2,
+    "quads_per_pixel_sqrt8_max_view": 54.8
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 3.45,
+    "sigma_max_mm_p90": 11.51,
+    "sigma_max_mm_p99": 33.62,
+    "sigma_max_mm_max": 219.0,
+    "n_sigma_gt_50mm": 274,
+    "opacity_lt_0.05": 1981,
+    "opacity_p50": 0.746
+   },
+   "note": "fp16 round trip of vv_100k_sh1_ft",
+   "window_views": {
+    "psnr_vs_baseline": 24.94,
+    "ssim_vs_baseline": 0.8607,
+    "psnr_seated_eyes": 25.62,
+    "psnr_standing_eyes": 23.79,
+    "psnr_worst_eye": 22.82
+   }
+  },
+  {
+   "variant": "vv_50k_sh1_ft_fp16",
+   "gaussians": 50000,
+   "sh_degree": 1,
+   "psnr": 22.986,
+   "ssim": 0.8296,
+   "psnr_seated_band": 22.545,
+   "psnr_above_seated": 23.385,
+   "ssim_seated_band": 0.8055,
+   "ssim_above_seated": 0.8515,
+   "file_mb_fp32_ply": 5.2,
+   "file_mb_fp16_packed": 2.3,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 39.3,
+    "quads_per_pixel_sqrt5": 24.56,
+    "visible": 31049.33,
+    "sigma_px_p50": 6.26,
+    "sigma_px_p99": 48.59,
+    "quads_per_pixel_sqrt8_max_view": 47.9
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 5.05,
+    "sigma_max_mm_p90": 16.42,
+    "sigma_max_mm_p99": 41.44,
+    "sigma_max_mm_max": 249.4,
+    "n_sigma_gt_50mm": 256,
+    "opacity_lt_0.05": 954,
+    "opacity_p50": 0.86
+   },
+   "note": "fp16 round trip of vv_50k_sh1_ft",
+   "window_views": {
+    "psnr_vs_baseline": 24.57,
+    "ssim_vs_baseline": 0.8473,
+    "psnr_seated_eyes": 25.22,
+    "psnr_standing_eyes": 23.49,
+    "psnr_worst_eye": 22.64
+   }
+  },
+  {
+   "variant": "mcmc_100k",
+   "gaussians": 109121,
+   "sh_degree": 3,
+   "psnr": 17.91,
+   "ssim": 0.7737,
+   "psnr_seated_band": 18.327,
+   "psnr_above_seated": 17.532,
+   "ssim_seated_band": 0.753,
+   "ssim_above_seated": 0.7924,
+   "file_mb_fp32_ply": 27.1,
+   "file_mb_fp16_packed": 12.9,
+   "overdraw": {
+    "quads_per_pixel_sqrt8": 73.7,
+    "quads_per_pixel_sqrt5": 46.06,
+    "visible": 82629.78,
+    "sigma_px_p50": 4.98,
+    "sigma_px_p99": 47.25,
+    "quads_per_pixel_sqrt8_max_view": 88.33
+   },
+   "sizes": {
+    "sigma_max_mm_p50": 4.43,
+    "sigma_max_mm_p90": 16.54,
+    "sigma_max_mm_p99": 41.84,
+    "sigma_max_mm_max": 247.3,
+    "n_sigma_gt_50mm": 640,
+    "opacity_lt_0.05": 39168,
+    "opacity_p50": 0.067
+   },
+   "note": "separate training run gs/mcmc_100k/ckpt.pt, cropped",
+   "window_views": {
+    "psnr_vs_baseline": 18.4,
+    "ssim_vs_baseline": 0.6943,
+    "psnr_seated_eyes": 18.76,
+    "psnr_standing_eyes": 17.79,
+    "psnr_worst_eye": 16.89
+   }
+  }
+ ],
+ "window_view_eval": {
+  "eyes": 40,
+  "seated_eyes": 25,
+  "standing_eyes": 15,
+  "reference": "cropped baseline rendered from the same eye (pseudo ground truth); 60 dB cap",
+  "note": "no real frame lies inside the provisional eye volume, so this is the only measure of quality at the demo viewpoints; fine-tuned variants also drift from the baseline where the baseline itself is wrong, so compare variants with each other rather than reading the absolute value"
+ }
+}

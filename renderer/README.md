@@ -1,0 +1,358 @@
+# gs_window renderer (Phase C)
+
+Off-axis "window" renderer for a 3D Gaussian Splatting map: the monitor shows the map as if the
+screen were a window, the image follows the tracked eye position.
+
+Status: **stage C1 (desktop minimal renderer), review findings applied**. Target device: Rubik Pi 3 (QCS6490 / Adreno 643),
+1280x720 full screen, >= 30 fps with 100k-300k Gaussians (C2/C3, not done yet).
+All window / screen / eye-volume numbers are **provisional (TBD)**; nothing is hard-coded, everything
+comes from `scene_meta.json` (through the packed file) and `device_profile.yaml`. The shipped profile
+carries no screen numbers of its own (`screen.*: null`), so `scene_meta.json` is the single source.
+
+```
+renderer/
+  pack.py                PLY + scene_meta.json + device_profile.yaml -> scene.gsw
+  device_profile.yaml    per-device settings (TBD values)
+  CMakeLists.txt
+  src/                   C++17 renderer (OpenGL ES 3.0)
+    main.cpp             options, offscreen / interactive / benchmark loops
+    scene.*              .gsw loader
+    profile.*            YAML-subset reader for device_profile.yaml
+    platform.h           thin platform interface (window, GL context, input, swap)
+    platform_sdl.cpp     SDL2 implementation (the only file that includes SDL)
+    splat_renderer.*     instanced-quad splatting, test-only per-frame sort
+    eye_input.*          eye message, mock / fixed / UDP sources, safety stage (principle 10)
+    stats.*              CPU / GPU timing, CSV, JSON-lines and UDP export
+    hud.*, font8x16.h    on-screen HUD (bitmap font)
+    gl_util.*, png_writer.*
+  shaders/               GLSL ES 3.00 (splat.vert/.frag, hud.vert/.frag) - WebGL2 compatible
+  tools/
+    compare_gsplat.py    C1 check against gsplat (5 eye positions, tilted-window check, sort comparison, attribution)
+    send_eye_udp.py      test sender for the proposed eye transport
+    gen_font.py          regenerates src/font8x16.h
+  out/                   generated files: scene_full.gsw, scene_100k_sh0.gsw, c1_compare*/ (reports, images);
+                         review_*/ are the reviewers' scratch directories
+```
+
+## Design (binding principles from PHASE_B_REVISION3.md, section C)
+
+1. Instanced quads, hardware rasterisation, back-to-front alpha blending. No compute / geometry shaders.
+2. OpenGL ES 3.0 API only (`<GLES3/gl3.h>`), shaders in GLSL ES 3.00, no extension needed for
+   correctness (GPU timer queries are used only if `EXT_disjoint_timer_query` is present).
+   No float render targets in any shipping path.
+3. Screen frame: origin = screen centre, +x right, +y up, +z towards the viewer, metres.
+   Scene at z < 0 (the map may also have Gaussians at z > 0, in front of the glass), eye at z > 0.
+4. Off-axis projection: the view rotation is always the identity. Per frame only the eye changes:
+   `focal_px = eye.z * (pixels / metre)`, principal point = foot of the eye on the screen.
+5. No run-time sorting: the depth order (screen-frame z) does not depend on the eye, so `pack.py`
+   sorts once and the renderer draws in file order.
+6. The projection clamp for off-screen Gaussians uses the real asymmetric frustum edges.
+7. SH coefficients stay in the map frame; the view direction is rotated into the map frame.
+   Degree 0 is the C1 default, degree 1 is implemented behind `--sh-degree 1`.
+8. (C4) virtual objects: opaque meshes first with depth write, then Gaussians with depth test on / write off.
+9. (C4) moving objects: per-object rigid transforms as a uniform array, asynchronous re-sort.
+10. Eye safety: smooth stop at `eye_volume_max`, hold the last value while the input is invalid.
+
+## Build
+
+Dependencies: CMake >= 3.16, a C++17 compiler, SDL2 (`libsdl2-dev`), OpenGL ES 3 headers and
+`libGLESv2` (`libgles-dev`). No other library is used (PNG writer, YAML reader and font are built in).
+
+```bash
+cd renderer
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/gs_window_renderer --selftest        # CPU-side self tests (no window); prints three expected "error: setting" lines
+./build/gs_window_renderer --print-gl        # GL_RENDERER / GL_VERSION / extensions (hidden window)
+```
+
+## Pack (PLY -> .gsw)
+
+```bash
+cd <project> && source env.sh      # python with numpy, plyfile, pyyaml
+python renderer/pack.py \
+    --ply  out/<session>/early/scene_full.ply \
+    --meta out/<session>/early/scene_meta.json \
+    --profile renderer/device_profile.yaml \
+    --out  renderer/out/scene_full.gsw
+python renderer/pack.py --inspect renderer/out/scene_full.gsw
+```
+
+**Re-pack whenever the screen pose changes.** Positions, the 3D covariance and the sort order
+are baked in the screen frame, so the file is only valid for one `window.map_from_screen`
+(`window_anchor`: centre, right, up - i.e. where the screen sits in the map and how it is tilted).
+If the screen tilt or the window anchor changes, or a new map is delivered, run `pack.py` again.
+Changing only the physical screen size, the resolution or the eye volume does not change the
+Gaussian data, but they are stored in the header, so re-packing is still the simplest way to keep
+everything consistent (the device profile can override screen size / resolution at run time).
+
+Screen size and resolution come from `scene_meta.json` `window.screen` unless the device profile
+sets `screen.width_m / height_m / resolution_px` (measured values of a real device; they then win at
+pack time and at run time, with a warning when they differ from `scene_meta.json`).
+
+`pack.py` checks its input and stops with a one-line error (exit code 2) instead of writing a file
+the renderer cannot use safely:
+
+* PLY: all INRIA properties present, at least one Gaussian, `f_rest` count a multiple of 3;
+  Gaussians with a non-finite position / scale / rotation / opacity / SH value (or a zero quaternion)
+  are rejected - `--drop-nonfinite` removes them instead and reports how many.
+* screen size and resolution must be positive.
+* `eye_volume_max.screen_frame` must exist and be usable (finite, min < max, z min > 0), because the
+  eye soft stop (principle 10) depends on it. `--allow-no-eye-volume` packs a scene without it; the
+  renderer then prints a warning and shows "EYE LIMIT OFF" on the HUD.
+* It warns when Gaussians lie in front of the screen plane (screen z > 0); they are rendered
+  correctly, but principle 3 expects the scene at z < 0, so check `window_anchor` if it is not intended.
+
+The delivered lighter maps (`out/<session>/scene_100k_sh0.ply`, `scene_100k_sh1.ply`,
+`scene_300k_sh0.ply`, ...) use the same frame and the same `scene_meta.json`; pack them the same way.
+The `*_sh0` files (fine-tuned with SH degree 0) are the ones meant for an SH-degree-0 renderer. An SH-0 render of `scene_full.ply` (trained with SH degree 3) is colour-shifted
+by construction; that is expected and identical in gsplat.
+
+## Run
+
+```bash
+# Offscreen (hidden window + FBO + glReadPixels, RGBA8) - used by all automated checks
+./build/gs_window_renderer --scene out/scene_full.gsw --offscreen --eye 0 0.175 0.45 --out frame.png
+./build/gs_window_renderer --scene out/scene_full.gsw --batch eyes.txt      # lines: "x y z out.png"
+
+# Interactive (windowed by default on the desktop profile; --fullscreen for the board)
+./build/gs_window_renderer --scene out/scene_full.gsw
+./build/gs_window_renderer --scene out/scene_full.gsw --trajectory lr --csv frames.csv
+./build/gs_window_renderer --scene out/scene_full.gsw --fullscreen               # renders at screen.resolution_px
+./build/gs_window_renderer --scene out/scene_full.gsw --fullscreen --fullscreen-mode-switch
+#   keys: arrows / WASD = eye x,y   Q / E or mouse wheel = eye z   left-drag = eye x,y
+#         1 / 2 / 3 = scripted left-right / forward-back / vertical-rise   0 = manual   R = reset
+#         Space = pause   V = toggle "valid" (tracking loss)   H = HUD   Esc = quit
+
+# Benchmark without showing a window (N frames into an FBO, glFinish per frame, JSON summary)
+./build/gs_window_renderer --scene out/scene_full.gsw --bench 300
+./build/gs_window_renderer --scene out/scene_full.gsw --bench 300 --extent 2.2360679775 --size 960 540
+# The same eye path through the real display path (swap, vsync, scaling blit) - use this for C3:
+./build/gs_window_renderer --scene out/scene_full.gsw --fullscreen --trajectory bench --frames 300 --no-hud --csv c3.csv
+
+# Automated run of the interactive loop without mapping a window
+./build/gs_window_renderer --scene out/scene_full.gsw --hidden --trajectory rise --frames 120 \
+    --screenshot hud.png --csv frames.csv --stats-jsonl frames.jsonl
+```
+
+**Fullscreen resolution.** Fullscreen always renders at `screen.resolution_px` (1280x720 for the
+target). If the display's current mode is different (for example a 1080p monitor), the frame is
+rendered into an FBO of that size and scaled to the display with one blit, and a warning says so
+(the HUD shows it too). `--fullscreen-mode-switch` (`display.fullscreen_mode_switch: true`) instead
+asks the display for the mode closest to `screen.resolution_px`, which gives 1:1 scan-out without
+the blit; if the display does not offer that mode the renderer falls back to scaling. The summary
+JSON reports both `size` (render) and `drawable`. Windowed mode renders 1:1 at the window size.
+`render.render_resolution_px` / `--size` overrides the render size in every mode.
+
+**Benchmark path.** `--bench N` and `--trajectory bench` use a frame-indexed eye path: left-right,
+forward-back (the z sweep, where fill changes most) and vertical-rise, one third of the frames
+each. The eye of frame *i* does not depend on the frame rate, so runs on different devices or with
+different settings average exactly the same views. One cycle is N frames (`--bench N` or
+`--frames N`), otherwise `mock.bench_cycle_frames`.
+
+`--help` lists every option. Any profile value can be overridden with `--set key=value`
+(for example `--set render.alpha_max=1.0`). Precedence: command line > `device_profile.yaml` >
+`.gsw` header > built-in default. Input is validated: numbers must be finite numbers, a malformed
+`--batch` line stops the run before anything is rendered (the message names the line), an unknown
+`--set` key or a malformed setting value is an error, and an unknown key in the profile file gives
+a warning. The shader directory and the profile default to the source tree
+(`--shader-dir`, `--profile` override them, e.g. after copying the binary to the board).
+
+Test-only options: `--sort z|dist` (per-frame CPU sort), `--diag-float-target` (RGBA16F blending,
+needs a colour-buffer-float extension, diagnostic only), `--target rgb10_a2` (10-bit fixed-point FBO,
+ES 3.0 core, experimental), `--no-eye-safety`, `--no-focus` (X11 window that never takes focus).
+
+## Coordinate conventions
+
+| frame | definition |
+|---|---|
+| map ("tag") | metres; origin = AprilTag ID0 centre; +x right (ID0 -> ID1); +y away from the viewer into the scene; +z up |
+| screen | metres; origin = screen centre; +x right; +y up; +z towards the viewer. `p_map = map_from_screen * p_screen` (4x4 from `scene_meta.json`, stored in the header) |
+| pixel | x right; the shader works with y up (GL window coordinates); images on disk have the top row first |
+
+Projection of a Gaussian centre `p` (screen frame) for the eye `e` (screen frame), render size `W x H`,
+physical screen `w x h` metres:
+
+```
+t      = p - e                  depth = -t.z        (> 0 in front of the eye plane)
+focal  = e.z * (W / w, H / h)                       [px]
+pp     = (W / 2, H / 2) + e.xy * (W / w, H / h)     principal point [px, y up]
+pixel  = pp + focal * t.xy / depth
+J      = [ fx/depth  0         fx * rx / depth ]    rx, ry = t.xy / depth clamped to the
+         [ 0         fy/depth  fy * ry / depth ]    real frustum: [-(pp/focal + m*tan), (WH - pp)/focal + m*tan]
+Sigma2 = J * Sigma3_screen * J^T + 0.3 * I          (m = 0.3, tan = 0.5 * WH / focal, as in gsplat)
+alpha  = min(0.999, opacity * exp(-0.5 * d^T Sigma2^-1 d)),   fragments with alpha < 1/255 are discarded
+colour = max(0, 0.5 + C0 * sh0 [+ degree-1 terms with the direction in the map frame])
+blend  = premultiplied "over", back to front (glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)), no gamma
+```
+
+The quad of a Gaussian is the oriented rectangle of half-size `extent * sqrt(eigenvalue)` along the
+eigenvectors of `Sigma2` (`render.quad_extent_sigma`, default sqrt(8)). With
+`render.opacity_aware_extent: true` (default) the half-size is `min(extent, sqrt(2 ln(opacity * 255)))`:
+outside that radius alpha is below 1/255 and the fragment would be discarded anyway, so no coverage
+is lost and fill is saved. The image is not bit-identical to the full quad, though: the interpolated
+quad coordinates change slightly, which flips rounding in a few pixels (reviewer measurement: up to
+3 levels in about 1 % of RGBA8 pixels, 70-73 dB).
+
+## File format `.gsw` (version 1, little-endian)
+
+`pack.py` writes it, `src/scene.cpp` reads it, `pack.read_gsw()` reads it back in Python.
+
+Header, 256 bytes:
+
+| offset | type | field |
+|---|---|---|
+| 0 | char[8] | magic `GSWINDOW` |
+| 8 | u32 | version = 1 |
+| 12 | u32 | header_bytes = 256 (offset of the section table) |
+| 16 | u32 | section_count |
+| 20 | u32 | section_entry_bytes = 64 |
+| 24 | u64 | count (number of Gaussians) |
+| 32 | u32 | flags (below) |
+| 36 | u32 | sh_degree stored in the file (0 or 1) |
+| 40 | f32[2] | screen width, height [m] |
+| 48 | u32[2] | nominal resolution [px] |
+| 56 | f32[16] | map_from_screen, row-major 4x4 |
+| 120 | f32[6] | eye_volume_max: min xyz, max xyz (screen frame, m) |
+| 144 | f32[6] | eye_volume_seated: min xyz, max xyz |
+| 168 | f32[6] | bounding box of the Gaussian centres: min xyz, max xyz (screen frame) |
+| 192 | u8[64] | reserved (0) |
+
+Flags: bit 0 sorted back-to-front (ascending screen z), bit 1 opacity activated (sigmoid applied),
+bit 2 positions / covariance in the screen frame, bit 3 SH in the map frame, bit 4 the PLY had an
+`object_id` property, bit 5 eye_volume_max valid, bit 6 eye_volume_seated valid.
+
+Section table: `section_count` entries of 64 bytes, directly after the header:
+
+| offset | type | field |
+|---|---|---|
+| 0 | char[4] | id (`POS `, `COV `, `OPAC`, `SH0 `, `SH1 `, `OBJ `, `META`) |
+| 4 | u32 | dtype: 0 = f32, 1 = f16, 2 = u8, 3 = u16, 4 = u32 |
+| 8 | u32 | components per Gaussian |
+| 12 | u32 | section flags (0) |
+| 16 | u64 | byte offset of the payload from the start of the file (16-byte aligned) |
+| 24 | u64 | payload size in bytes |
+| 32 | f32[4] | scale per component |
+| 48 | f32[4] | bias per component; decoded value = stored * scale[c] + bias[c] (c = 0 if components > 4) |
+
+Sections (struct-of-arrays, every array in the same back-to-front order):
+
+| id | components | content |
+|---|---|---|
+| `POS ` | 3 | centre in the screen frame [m] |
+| `COV ` | 6 | 3D covariance in the screen frame [m^2]: xx, xy, xz, yy, yz, zz |
+| `OPAC` | 1 | opacity, sigmoid applied |
+| `SH0 ` | 3 | SH degree-0 coefficients (f_dc R, G, B), map frame; colour = 0.5 + C0 * sh0 |
+| `SH1 ` | 9 | optional, present if sh_degree >= 1: coefficient 1 (RGB), 2 (RGB), 3 (RGB), map frame, INRIA order (basis -C1*y, +C1*z, -C1*x) |
+| `OBJ ` | 1 (u16) | object id per Gaussian (optional PLY property `object_id`; all 0 for now) |
+| `META` | - (u8) | UTF-8 JSON with provenance (source PLY, meta status, pack time); informative |
+
+Forward compatibility: a loader skips unknown section ids; header and section entries carry their
+own sizes, so fields can be appended. The planned fp16 variant (C5) only changes `dtype` /
+`scale` / `bias` of existing sections (for example `POS ` as u16 normalised over the bounding box,
+the rest as f16); the loader already decodes f16 / u16 / u8 payloads to fp32. Higher SH degrees would
+be additional sections (`SH2 `, ...). Today `pack.py` writes fp32 only.
+
+Sort key: float32 screen-frame z of the centre, ascending (farthest from the viewer first), stable.
+
+## Device profile
+
+`device_profile.yaml` (every value is marked TBD): physical screen size and resolution (`null` =
+taken from `scene_meta.json` `window.screen`; fill in only values measured on a real device), pack settings, render settings (quad extent, SH degree, clamp
+margin, sort mode, render resolution), display (fullscreen, vsync, HUD), eye input, mock and stats
+settings. It is read by `pack.py` (PyYAML) and by the renderer (a YAML-subset reader: nested maps,
+scalars and `[a, b, c]` lists only).
+
+## Eye input
+
+Message (fixed): `{ t, eye: [x, y, z], valid }` - `eye` in the screen frame, metres; `t` in seconds.
+In the code this is `gsw::EyeSample`; every source implements `gsw::EyeSource::poll()`.
+
+* `mock` (default): keyboard / mouse and three scripted trajectories that sweep `eye_volume_max`
+  (`left-right`, `forward-back`, `vertical-rise`); `V` toggles `valid` to simulate tracking loss.
+* Safety stage (`gsw::EyeSafety`, principle 10): every axis is passed through a smooth saturation
+  (identity inside the volume, tanh knee of width `eye.soft_stop_margin_m` in front of each face,
+  never crosses the face); an invalid, non-finite or missing sample holds the last position;
+  `eye.timeout_s` without a valid sample drops the `tracking` flag; `eye.min_z_m` is a hard floor.
+  The start / fallback position (`eye.default`, `--eye`) passes through the same limits.
+  If the scene file has no usable `eye_volume_max` (only possible with `pack.py --allow-no-eye-volume`
+  or a damaged header), the soft stop cannot work: the renderer prints a warning at start-up and the
+  HUD shows `EYE LIMIT OFF`.
+  Offscreen mode (`--offscreen --eye`) deliberately bypasses this stage so that test positions are exact.
+
+### Eye input transport - PROPOSAL (needs confirmation, off by default)
+
+* UDP, one datagram per sample, sent to the renderer (default bind `127.0.0.1:47800`).
+* Payload: UTF-8 JSON, one object, for example
+  `{"t": 1731480000.123, "eye": [0.012, 0.118, 0.452], "valid": true}`
+* Accepted encoding: any valid JSON object (any whitespace, any key order, extra keys and nested
+  values are ignored; only top-level keys count). `valid` is required (`true` / `false`, or a number).
+  `eye` must be an array of exactly three numbers when `valid` is true; with `valid: false` it may be
+  `null` or missing, and the message is an invalid sample (the renderer holds the last position and
+  drops the tracking flag at once). `t` is optional. Anything else is counted as a bad datagram and
+  ignored (`bad=` on the HUD).
+* Semantics: the newest datagram wins (the renderer drains the socket once per frame), no reply,
+  no ordering guarantee needed; `t` is the sender's clock (suggested: Unix time in seconds). The
+  renderer does not use `t` for anything yet; it is logged as `eye_t` (CSV column, JSON field) for
+  the sample the rendered eye position came from, so latency can be analysed later.
+* Enable with `--eye-source udp` (or `eye.source: udp`); test sender: `tools/send_eye_udp.py`.
+* Alternative if JSON parsing cost or datagram size matters on the board: a packed little-endian
+  struct `<4s H H d 3f B` (magic "GSWE", version, flags, t, eye, valid) on the same port.
+
+## Instrumentation
+
+* Per frame: `frame_ms` (CPU wall time of the whole frame), `cpu_ms` (input + sort + GL submission),
+  `sort_ms`, `swap_ms` (vsync wait), `gpu_ms` (timer query; -1 if `EXT_disjoint_timer_query` is
+  missing, the query was disjoint, or the 32-bit result is saturated), `fps`, eye (used / raw),
+  `eye_t` (sender time stamp of the eye sample used, -1 = none), tracking and limit flags.
+* `--csv file` writes one row per frame; the summary JSON printed at exit has mean / median / p95.
+  The summary never uses the GPU time of frame 0 and skips the first frame(s) as warm-up; report
+  the median next to the mean.
+* HUD: `display.hud`, `--hud` / `--no-hud`, key `H`.
+* Export for a future third-person audience view: `--stats-jsonl file|-` (JSON lines) or
+  `--stats-udp host:port` (one JSON datagram per frame; same PROPOSAL status as the eye transport).
+  Each record carries `eye` (screen frame), `eye_map` (map frame), `eye_t`, `tracking`, `limited`, timing.
+  Live sinks (UDP, JSON lines on stdout) are written in the frame they belong to and are never held
+  back by the GPU timer: their `gpu_ms` is the newest finished measurement and `gpu_frame` says
+  which frame it belongs to. File sinks (CSV, JSON-lines file) keep one row per frame with that
+  frame's own GPU time (`gpu_frame` = `frame`), so their rows can leave a few frames late.
+
+## Verification (C1)
+
+```bash
+cd <project> && source env.sh
+python renderer/tools/compare_gsplat.py \
+    --ply out/<session>/early/scene_full.ply --meta out/<session>/early/scene_meta.json
+# -> renderer/out/c1_compare/report.md, report.json, *_vs_gsplat.png, tilt_*_vs_gsplat.png, *_fixed_vs_{z,dist}.png
+python renderer/tools/compare_gsplat.py --ply out/<session>/scene_100k_sh1.ply --meta out/<session>/scene_meta.json \
+    --sh-degree 1 --no-diagnostics --out renderer/out/c1_compare_100k_sh1
+```
+
+The gsplat side evaluates the colours itself from the SH coefficients (`gslib.render(..., sh_degree=0|1)`),
+so the shader's SH formula is checked against gsplat's implementation. The script also runs a
+tilted-window check: the same PLY packed with a synthetic window yawed 17, tilted 23 and rolled 6 degrees,
+compared at three eye positions with SH degree 1 when the PLY has it (the delivered `map_from_screen`
+is an axis permutation and would not catch a mistake in the rotation code).
+
+Measured numbers and their interpretation are in `LOG.md`.
+
+For the board (C2/C3): render the same five eye positions with `--batch` on the board, copy the PNGs
+back and compare them with the desktop `*_gsplat.png` references (PSNR and signed mean). The 8-bit
+blending residual is driver-specific, so the desktop numbers do not carry over to Adreno.
+
+## Platform notes for the board (C2, not done yet)
+
+* Only `src/platform_sdl.cpp` depends on SDL2. If SDL2 cannot create an ES 3.0 context on the
+  board (Wayland / KMSDRM), implement `gsw::Platform` with GLFW or raw EGL + GBM/KMS.
+* If no native ES 3.x context is available at all, the shaders run unchanged in WebGL2; the
+  instancing, blending and (optional) RGB10_A2 target used here are all WebGL2 core features.
+* The fragment shader uses `highp`; whether `mediump` is enough on Adreno is a C3 measurement.
+* The window is requested without alpha bits and presented frames are cleared to alpha 1, so a
+  compositor or KMS plane that honours alpha cannot show the image translucent.
+* `--print-gl`, `--bench` and `--offscreen` create a hidden SDL window, so they need a working
+  window system on the board.
+* `--fullscreen-mode-switch` was only run on a display that offers a single mode (it fell back to
+  scaling); the real mode switch has to be tried on the board's HDMI output.
+* For the C3 table use `--fullscreen --trajectory bench --frames N --no-hud` (real swap path) and add a
+  quality column: the reviewers measured about 40 dB for a sqrt(5) quad against 53 dB for sqrt(8)
+  (float target, against the uncut image).

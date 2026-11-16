@@ -1,0 +1,110 @@
+#include "hud.h"
+
+#include <algorithm>
+
+#include "font8x16.h"
+#include "gl_util.h"
+
+namespace gsw {
+namespace {
+constexpr int kAtlasCols = 16, kAtlasRows = 6;   // 96 cells >= 95 glyphs
+constexpr int kAtlasW = kAtlasCols * kFontW, kAtlasH = kAtlasRows * kFontH;
+}  // namespace
+
+Hud::~Hud() {
+    if (program_) glDeleteProgram(program_);
+    if (vbo_) glDeleteBuffers(1, &vbo_);
+    if (vao_) glDeleteVertexArrays(1, &vao_);
+    if (tex_) glDeleteTextures(1, &tex_);
+}
+
+bool Hud::init(const std::string& shader_dir, std::string& err) {
+    program_ = buildProgramFromFiles(shader_dir + "/hud.vert", shader_dir + "/hud.frag", err);
+    if (!program_) return false;
+    u_viewport_ = glGetUniformLocation(program_, "u_viewport");
+    u_font_ = glGetUniformLocation(program_, "u_font");
+
+    std::vector<uint8_t> atlas(static_cast<size_t>(kAtlasW) * kAtlasH, 0);
+    for (int g = 0; g < kFontCount; ++g) {
+        const int cx = (g % kAtlasCols) * kFontW, cy = (g / kAtlasCols) * kFontH;
+        for (int y = 0; y < kFontH; ++y)
+            for (int x = 0; x < kFontW; ++x)
+                if (kFont8x16[g][y] & (0x80 >> x)) atlas[static_cast<size_t>(cy + y) * kAtlasW + cx + x] = 255;
+    }
+    glGenTextures(1, &tex_);
+    glBindTexture(GL_TEXTURE_2D, tex_);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, kAtlasW, kAtlasH, 0, GL_RED, GL_UNSIGNED_BYTE, atlas.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glGenVertexArrays(1, &vao_);
+    glBindVertexArray(vao_);
+    glGenBuffers(1, &vbo_);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+    const GLsizei stride = 8 * sizeof(float);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, stride, nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(2 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(4 * sizeof(float)));
+    glBindVertexArray(0);
+    return true;
+}
+
+void Hud::rect(float x0, float y0, float x1, float y1, const float c[4]) {
+    const float v[6][2] = {{x0, y0}, {x1, y0}, {x0, y1}, {x1, y0}, {x1, y1}, {x0, y1}};
+    for (const auto& p : v) verts_.insert(verts_.end(), {p[0], p[1], -1.f, -1.f, c[0], c[1], c[2], c[3]});
+}
+
+void Hud::text(float x, float y, const std::string& s, int scale, const float c[4]) {
+    const float gw = static_cast<float>(kFontW * scale), gh = static_cast<float>(kFontH * scale);
+    for (char ch : s) {
+        int g = static_cast<unsigned char>(ch) - kFontFirst;
+        if (g < 0 || g >= kFontCount) g = '?' - kFontFirst;
+        if (g != 0) {
+            const float u0 = static_cast<float>((g % kAtlasCols) * kFontW) / kAtlasW;
+            const float v0 = static_cast<float>((g / kAtlasCols) * kFontH) / kAtlasH;
+            const float u1 = u0 + static_cast<float>(kFontW) / kAtlasW, v1 = v0 + static_cast<float>(kFontH) / kAtlasH;
+            const float q[6][4] = {{x, y, u0, v0},      {x + gw, y, u1, v0},      {x, y + gh, u0, v1},
+                                   {x + gw, y, u1, v0}, {x + gw, y + gh, u1, v1}, {x, y + gh, u0, v1}};
+            for (const auto& p : q) verts_.insert(verts_.end(), {p[0], p[1], p[2], p[3], c[0], c[1], c[2], c[3]});
+        }
+        x += gw;
+    }
+}
+
+void Hud::draw(const std::vector<std::string>& lines, int vw, int vh, int scale) {
+    if (lines.empty() || !program_) return;
+    verts_.clear();
+    size_t longest = 0;
+    for (const auto& l : lines) longest = std::max(longest, l.size());
+    const float pad = 6.f, lh = static_cast<float>((kFontH + 2) * scale);
+    static const float bg[4] = {0.f, 0.f, 0.f, 0.6f}, fg[4] = {0.9f, 1.f, 0.9f, 1.f};
+    rect(4.f, 4.f, 4.f + 2 * pad + static_cast<float>(longest) * static_cast<float>(kFontW * scale),
+         4.f + 2 * pad + lh * static_cast<float>(lines.size()), bg);
+    float y = 4.f + pad;
+    for (const auto& l : lines) {
+        text(4.f + pad, y, l, scale, fg);
+        y += lh;
+    }
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(program_);
+    glUniform2f(u_viewport_, static_cast<float>(vw), static_cast<float>(vh));
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex_);
+    glUniform1i(u_font_, 0);
+    glBindVertexArray(vao_);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+    glBufferData(GL_ARRAY_BUFFER, verts_.size() * sizeof(float), verts_.data(), GL_STREAM_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts_.size() / 8));
+    glBindVertexArray(0);
+    glDisable(GL_BLEND);
+}
+
+}  // namespace gsw

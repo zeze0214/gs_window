@@ -1,0 +1,7 @@
+# Phase A capture tools (Windows laptop) and extract_frames.py (Phase B, Ubuntu).
+# Python 3.12. pyrealsense2 2.59.1 supports cp310-cp314 (win_amd64, manylinux x86_64).
+# Recordings are ROS2 rosbag2 (.db3); read them with pyrealsense2 >= 2.58.
+pyrealsense2==2.59.1.11053
+opencv-python==5.0.0.93
+numpy==2.5.4
+pyyaml==6.0.3

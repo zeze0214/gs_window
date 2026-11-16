@@ -1,0 +1,81 @@
+# gs_window renderer - device profile
+#
+# STATUS: TBD - PROVISIONAL. Every number below is a placeholder until the team fixes the
+# real monitor, the window anchor and the eye volume, and until the board survey (C2) is done.
+# Nothing in the renderer is hard-coded: pack.py and the renderer read this file and
+# scene_meta.json (through the packed .gsw header). Keep one profile per device
+# (desktop-dev, rubikpi3, ...).
+#
+# Format note: the C++ renderer reads this file with a tiny YAML-subset parser
+# (src/profile.cpp): nested maps with space indentation, "key: scalar" and
+# "key: [a, b, c]" only. No anchors, no multi-line strings, no block lists ("- item").
+# "null" (or "~") means "not set": the value then comes from the .gsw header / built-in default.
+profile_version: 1
+status: "TBD - provisional"
+device:
+  name: desktop-dev            # TBD: add a rubikpi3 profile after the C2 survey
+
+# Physical screen. null = take the value from scene_meta.json window.screen (through the .gsw
+# header), which is the single source while the window is provisional. Fill these in ONLY with
+# values measured on a real device: they then override scene_meta.json at pack time and at run
+# time (pack.py and the renderer print a warning when they differ).
+# The renderer uses: command line > this file > .gsw header.
+screen:
+  width_m: null                # TBD: measured visible width of the device's panel [m]
+  height_m: null               # TBD: measured visible height [m]
+  resolution_px: null          # TBD: [w, h]; target on the board: [1280, 720] full screen
+
+# Used by pack.py only (changing these needs a re-pack).
+pack:
+  float_format: fp32           # fp32 now; fp16 is reserved in the file format (C5)
+  sh_degree_stored: 1          # SH bands written to the file (0 or 1)
+
+# Used by the renderer at run time (no re-pack needed; all have command-line overrides).
+render:
+  quad_extent_sigma: 2.8284271247461903   # sqrt(8); C3 also measures sqrt(5) = 2.2360679775
+  opacity_aware_extent: true   # shrink the quad to the radius where alpha drops below alpha_min (lossless)
+  sh_degree: 0                 # 0 for C1; 1 = view-dependent colour (needs SH1 in the file; C4)
+  cov_dilation_px2: 0.3        # low-pass added to the 2D covariance diagonal (gsplat "classic")
+  alpha_min: 0.00392156862745098   # 1/255, fragments below are discarded
+  alpha_max: 0.999
+  near_m: 0.05                 # Gaussians closer than this to the eye plane are culled
+  far_m: 100.0
+  frustum_clamp_margin: 0.3    # principle 6: clamp limit = real frustum edge + margin * half-extent
+  sort: fixed                  # fixed (offline order, default) | z | dist (per-frame CPU sort, test only)
+  color_clamp_max: null        # null = no upper clamp of the SH colour (gsplat convention); 1.0 = clamp to [0, 1]
+  target_format: rgba8         # rgba8 (default, direct to the window when sizes match) | rgb10_a2 (10-bit FBO, experimental)
+  render_resolution_px: null   # null = screen.resolution_px in fullscreen / offscreen, window size when windowed;
+                               # e.g. [960, 540] renders to an FBO and upscales (C3)
+
+display:
+  fullscreen: false            # TBD: true on the board. Fullscreen always renders at screen.resolution_px;
+                               # if the display mode differs, the image is scaled (FBO + blit) with a warning.
+  fullscreen_mode_switch: false   # true: switch the display to the mode closest to screen.resolution_px
+                               # (1:1 scan-out, no scaling blit). TBD in C2 (depends on the board's window system).
+  vsync: true
+  hud: true
+  window_px: null              # windowed mode size; null = screen.resolution_px
+
+# Eye input (screen frame, metres).
+eye:
+  source: mock                 # mock | udp (udp is a PROPOSAL, not confirmed - see README.md)
+  default: null                # start / fallback eye position [x, y, z]; null = centre of eye_volume_seated.
+                               # It passes through the same soft stop as every sample.
+  soft_stop_margin_m: 0.03     # principle 10: soft knee width in front of the eye_volume_max faces (TBD)
+  timeout_s: 0.5               # no message for this long -> treated as invalid (hold last value)
+  min_z_m: 0.05                # hard floor for eye z (the projection needs z > 0), used even without an eye volume
+  udp_bind: "127.0.0.1"        # proposal
+  udp_port: 47800              # proposal
+
+mock:
+  trajectory_period_s: 6.0     # one full cycle of a scripted trajectory
+  trajectory_overshoot: 1.0    # 1.0 = sweep exactly to the eye_volume_max faces; > 1 exercises the soft stop
+  bench_cycle_frames: 300      # frames per cycle of the frame-indexed "bench" trajectory when no --frames / --bench N is given
+  key_speed_m_s: 0.3
+  mouse_m_per_px: 0.001
+  wheel_m_per_step: 0.02
+
+stats:
+  csv: ""                      # per-frame CSV path ("" = off)
+  jsonl: ""                    # per-frame JSON lines file ("" = off, "-" = stdout)
+  udp: ""                      # "host:port" for one JSON datagram per frame ("" = off; PROPOSAL)
