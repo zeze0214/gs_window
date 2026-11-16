@@ -46,6 +46,11 @@ const canvas = document.getElementById('gl'), msg = document.getElementById('msg
 const stateEl = document.getElementById('state'), numEl = document.getElementById('num'), insetLabel = document.getElementById('insetLabel');
 const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
 if (!gl) { msg.textContent = '이 브라우저는 WebGL2를 지원하지 않습니다.'; return; }
+// A GPU reset (projector plugged in, sleep / resume) loses the context; everything is rebuilt from the board, so reload.
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault(); msg.hidden = false; msg.textContent = '그래픽 장치가 재설정되어 다시 불러옵니다…';
+  setTimeout(() => location.reload(), 800);
+});
 
 // ---------------------------------------------------------------- shaders
 // Camera frame everywhere: x right, y down, z forward. u_pp is the principal-point offset in pixels (off-axis views).
@@ -277,18 +282,34 @@ const vs = meta.eye_volume_max_screen;
 const restScreen = [0, (vs.min[1] + vs.max[1]) / 2 * 0.6, (vs.min[2] + vs.max[2]) / 2];
 const toMap = (s) => add(add(add(C, RT, s[0]), UP, s[1]), NV, s[2]);
 let eye = toMap(restScreen), eyeS = restScreen, tracking = false, limited = false, fps = 0, lastMsg = 0, gauss = 0;
+let lastFrame = null, lastBeat = performance.now(), anchorOff = 0, es = null;
+let lastConnect = 0;
 function connect() {
-  const es = new EventSource('events');
+  if (es) es.close();
+  es = new EventSource('events');
+  lastConnect = performance.now();          // lastBeat is NOT reset here: only real data from the board counts as a link
+  es.addEventListener('hb', () => { lastBeat = performance.now(); });
   es.onmessage = (ev) => {
     const d = JSON.parse(ev.data);
     if (!d.eye) return;
+    lastBeat = performance.now();
+    if (d.frame === lastFrame) return;          // a replayed sample is not live data
+    lastFrame = d.frame;
     eye = d.eye; eyeS = d.eye_s; tracking = d.tracking; limited = d.limited; fps = d.fps; gauss = d.gaussians; lastMsg = performance.now();
+    // The window rectangle comes from this page's scene_meta.json, the eye from the renderer's scene file: they must agree.
+    const q = toMap(eyeS); anchorOff = Math.hypot(q[0] - eye[0], q[1] - eye[1], q[2] - eye[2]);
     const t = trail[trail.length - 1];
     if (!t || Math.hypot(t[0] - eye[0], t[1] - eye[1], t[2] - eye[2]) > 0.002) { trail.push(eye); if (trail.length > TRAIL) trail.shift(); }
     dirty = true;
   };
 }
 connect();
+// Watchdog: the server sends a heartbeat every second. Silence means the link to the board is gone: reconnect.
+setInterval(() => {
+  const now = performance.now();
+  if (now - lastBeat > 3000 && now - lastConnect > 3000) connect();
+  dirty = true;
+}, 1000);
 
 // ---------------------------------------------------------------- drawing
 let showInset = true;
@@ -303,7 +324,8 @@ function frame() {
   const W = Math.max(1, Math.round(canvas.clientWidth * dpr)), H = Math.max(1, Math.round(canvas.clientHeight * dpr));
   if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; dirty = true; }
   const live = performance.now() - lastMsg < 1000 && lastMsg > 0;
-  const stateKey = live ? (tracking ? (limited ? 'limit' : 'ok') : 'lost') : 'idle';
+  const linked = performance.now() - lastBeat < 3000;
+  const stateKey = !linked ? 'nolink' : live ? (tracking ? (limited ? 'limit' : 'ok') : 'lost') : 'idle';
   if (stateKey !== frame.state) { frame.state = stateKey; dirty = true; }
   if (!dirty) return;
   dirty = false;
@@ -325,7 +347,7 @@ function frame() {
   gl.uniform2f(line.u.u_off, 0, 0);
   gl.bufferData(gl.ARRAY_BUFFER, ov.T, gl.DYNAMIC_DRAW); gl.drawArrays(gl.TRIANGLES, 0, ov.T.length / 7);
   gl.bufferData(gl.ARRAY_BUFFER, ov.L, gl.DYNAMIC_DRAW);
-  const th = 1.1 * dpr;   // lines are 1 px in WebGL: draw them five times with small offsets to make them readable on a projector
+  const th = 1.0;   // lines are 1 px in WebGL: draw them five times one pixel apart (no gaps) to make them readable on a projector
   for (const o of [[0, 0], [th, 0], [-th, 0], [0, th], [0, -th]]) { gl.uniform2f(line.u.u_off, o[0], o[1]); gl.drawArrays(gl.LINES, 0, ov.L.length / 7); }
 
   // ---- inset: what the viewer sees (off-axis window view from the eye)
@@ -346,12 +368,13 @@ function frame() {
   }
   gl.bindVertexArray(null);
 
-  stateEl.className = 'state ' + ({ ok: 'ok', limit: 'warn', lost: 'bad', idle: 'bad' })[stateKey];
-  stateEl.textContent = ({ ok: '추적 중', limit: '추적 중 · 범위 끝에 닿음', lost: '추적 끊김 · 마지막 위치 유지', idle: '렌더러 대기 중' })[stateKey];
+  stateEl.className = 'state ' + ({ ok: 'ok', limit: 'warn', lost: 'bad', idle: 'bad', nolink: 'bad' })[stateKey];
+  stateEl.textContent = ({ ok: '추적 중', limit: '추적 중 · 범위 끝에 닿음', lost: '추적 끊김 · 마지막 위치 유지', idle: '렌더러 대기 중', nolink: '보드 연결 끊김 · 다시 연결하는 중' })[stateKey];
   const cm = (v) => (v * 100).toFixed(1).padStart(6);
   numEl.textContent = live
     ? '좌우 ' + cm(eyeS[0]) + ' cm\n높이 ' + cm(eyeS[1]) + ' cm\n거리 ' + cm(eyeS[2]) + ' cm\n보드 ' + fps.toFixed(0).padStart(3) + ' fps · ' + (gauss / 1e4).toFixed(0) + '만 개'
-    : '보드에서 눈 위치가 오지 않습니다';
+      + (anchorOff > 0.005 ? '\n⚠ 창문 위치가 렌더러와 ' + (anchorOff * 100).toFixed(1) + ' cm 다릅니다\n  (scene_meta.json을 맞추세요)' : '')
+    : (linked ? '보드에서 눈 위치가 오지 않습니다' : '보드와 연결되지 않았습니다');
 }
 
 // ---------------------------------------------------------------- input

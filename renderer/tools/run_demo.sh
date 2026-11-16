@@ -13,7 +13,8 @@
 #   SCENE=100k   50k | 100k | 200k | 300k                    (scene_<SCENE>_sh0.gsw)
 #   QUAD=small   small = +-sqrt(5) sigma (faster), full = +-sqrt(8) sigma
 #   HUD=0        1 shows fps / eye position on screen
-#   AUDIENCE=1   0 = do not start the audience view server (../audience/audience_server.py, port 8080)
+#   AUDIENCE=1   0 = do not start the audience view server (../audience/audience_server.py, port 8080),
+#                restart = stop a running server first (after updating its files)
 set -u
 cd "$(dirname "$0")" || exit 1
 export GSW_PLATFORM=egl          # the SDL path crashes in the Adreno driver; EGL + GBM + KMS works
@@ -28,16 +29,27 @@ hud() { [ "$HUD" = 1 ] && echo --hud || echo --no-hud; }
 
 # Audience view: a laptop on the same network opens http://<this board>:8080/ in a browser and sees the map
 # with the viewer's eye and view frustum. The server keeps running after the renderer stops.
-if [ "${AUDIENCE:-1}" = 1 ] && [ -f ../audience/audience_server.py ]; then
-    pgrep -f "audience_server[.]py" >/dev/null || (cd ../audience && setsid nohup python3 audience_server.py >audience.log 2>&1 < /dev/null &)   # own session: Ctrl+C on the demo must not stop it
-    for ip in $(hostname -I); do echo "audience view: http://$ip:8080/"; done
+aud=../audience
+port_up() { (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null; }
+if [ "${AUDIENCE:-1}" != 0 ] && [ -f $aud/audience_server.py ]; then
+    if [ "${AUDIENCE:-1}" = restart ] && [ -f $aud/audience.pid ]; then   # e.g. after copying a new server to the board
+        pid=$(cat $aud/audience.pid)
+        grep -qs audience_server "/proc/$pid/cmdline" && kill "$pid" && sleep 0.5
+    fi
+    if ! port_up; then   # own session (setsid): Ctrl+C on the demo must not stop the server
+        # exec + redirections on the subshell itself: nothing of the caller's terminal or pipe stays open in the server
+        (cd $aud && exec setsid nohup python3 audience_server.py) >$aud/audience.log 2>&1 < /dev/null &
+        for _ in 1 2 3 4 5 6 7 8 9 10; do port_up && break; sleep 0.2; done
+    fi
+    if port_up; then for ip in $(hostname -I); do echo "audience view: http://$ip:8080/"; done
+    else echo "audience view did not start:"; tail -n 3 $aud/audience.log; fi
 fi
 
 run() {   # run <quad> <extra renderer options...>
     local q=$1; shift
     ./gs_window_renderer --scene "$scene_file" --shader-dir shaders --profile device_profile.yaml \
         --fullscreen --fullscreen-mode-switch --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 "$@" \
-        2> >(grep -v -E 'Branch|^$|Build Date|QUALCOMM build|Compiler Version|Build Config|Driver Path|Driver Version|Process Name|PFP:|Pre-rotation|MSM_GEM_NEW|GEM Handle' >&2)
+        2> >(trap '' INT; exec grep --line-buffered -v -E 'Branch|^$|Build Date|QUALCOMM build|Compiler Version|Build Config|Driver Path|Driver Version|Process Name|PFP:|Pre-rotation|MSM_GEM_NEW|GEM Handle' >&2)
 }
 
 mode=${1:-demo}

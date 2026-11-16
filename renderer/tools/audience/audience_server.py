@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import socket
 import threading
@@ -32,10 +33,12 @@ class Pose:
         self.cond = threading.Condition()
         self.seq = 0
         self.payload = "{}"
+        self.stamp = 0.0          # time.monotonic() of the newest sample
 
     def publish(self, payload: str):
         with self.cond:
             self.payload = payload
+            self.stamp = time.monotonic()
             self.seq += 1
             self.cond.notify_all()
 
@@ -43,9 +46,7 @@ class Pose:
 POSE = Pose()
 
 
-def udp_loop(host: str, port: int):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind((host, port))
+def udp_loop(sock: socket.socket):
     while True:
         data, _ = sock.recvfrom(8192)
         try:
@@ -73,7 +74,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "gsw-audience/1"
 
     def log_message(self, fmt, *args):   # everything except the long-lived event stream
-        if not self.path.startswith("/events"):
+        if not getattr(self, "path", "").startswith("/events"):   # path is unset for a malformed request
             super().log_message(fmt, *args)
 
     def send_bytes(self, body: bytes, ctype: str):
@@ -111,14 +112,21 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        last = -1
+        with POSE.cond:   # do not replay an old sample to a new client: it would look like live tracking
+            last = POSE.seq if time.monotonic() - POSE.stamp > 1.0 else -1
+        beat = 0.0
         while True:
             with POSE.cond:
                 fresh = POSE.cond.wait_for(lambda: POSE.seq != last, timeout=1.0)
                 seq, payload = POSE.seq, POSE.payload
-            # A comment line keeps the connection alive (and tells the page the renderer is silent).
-            self.wfile.write(f"data: {payload}\n\n".encode() if fresh else b": idle\n\n")
-            self.wfile.flush()
+            out = f"data: {payload}\n\n".encode() if fresh else b""
+            now = time.monotonic()
+            if now - beat >= 1.0:   # heartbeat once per second, with or without renderer data (page watchdog)
+                out += b"event: hb\ndata: 1\n\n"
+                beat = now
+            if out:
+                self.wfile.write(out)
+                self.wfile.flush()
             last = seq
 
 
@@ -131,8 +139,15 @@ def main():
     for f in ("audience.html", "scene_meta.json"):
         if not (HERE / f).is_file():
             raise SystemExit(f"error: {f} is missing next to {Path(__file__).name}")
-    threading.Thread(target=udp_loop, args=(args.stats_bind, args.stats_port), daemon=True).start()
-    srv = ThreadingHTTPServer(("0.0.0.0", args.http_port), Handler)
+    # Bind both sockets before anything runs, so a port that is already taken ends the process with a clear message.
+    stats = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        stats.bind((args.stats_bind, args.stats_port))
+        srv = ThreadingHTTPServer(("0.0.0.0", args.http_port), Handler)
+    except OSError as e:
+        raise SystemExit(f"error: cannot open the stats port {args.stats_port} or the HTTP port {args.http_port}: {e}")
+    (HERE / "audience.pid").write_text(str(os.getpid()))
+    threading.Thread(target=udp_loop, args=(stats,), daemon=True).start()
     srv.daemon_threads = True
     print(f"audience view on port {args.http_port} (renderer stats on {args.stats_bind}:{args.stats_port}), started {time.strftime('%H:%M:%S')}", flush=True)
     srv.serve_forever()
