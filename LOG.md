@@ -347,4 +347,4 @@
 - 프로젝트 폴더를 git 저장소로 만들었다(`main`, 첫 커밋). 추적 대상: 코드, 셰이더, 교차 빌드 설정, 문서, 작은 결과 파일. 제외: `data/`, `work/`, `cache/`, `.venv/`, PLY, `.gsw`, `tools/serial/`(콘솔 로그). `.gitignore` 참고.
 - `requirements-phaseB.lock.txt`: 맵 만들기 환경의 패키지 목록(56개).
 - 외장하드 `gs_window/handoff_2026-11-16/`: `gs_window_repo/`(저장소 사본), `gswin-cross.tar`(교차 빌드 이미지), `board_ready/`(보드용 실행 파일·셰이더·장면 4개), `maps/`(PLY 22개 + scene_meta.json). 원본과 체크섬 일치 확인.
-- GitHub: 이 데스크탑의 SSH 키로 GitHub 인증은 된다. `gh`가 없어 원격 저장소 생성은 하지 못했다 → 사용자가 빈 비공개 저장소를 만들면 push한다.
+- GitHub: 이 데스크탑의 SSH 키로 GitHub 인증은 된다. 사용자가 비공개 저장소 `zeze0214/gs_window`를 만들었고 `main`을 push했다(원격 `origin`, SSH).
