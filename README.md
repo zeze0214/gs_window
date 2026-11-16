@@ -42,13 +42,16 @@ python renderer/pack.py --ply scene_100k_sh0.ply --meta scene_meta.json \
 보드의 `~/gs_window/renderer/`에 실행 파일, `shaders/`, `device_profile.yaml`, `*.gsw`를 둡니다. 보드에서는 `GSW_PLATFORM=egl`이 필요합니다(SDL 경로는 Adreno 드라이버에서 죽습니다). 화면 관리자(weston) 없이 HDMI에 직접 출력하므로 키보드 입력은 없고, Ctrl+C로 끝냅니다.
 
 ```bash
-cd ~/gs_window/renderer && export GSW_PLATFORM=egl
-# HDMI 1280x720@60 직접 출력, 정해진 눈 궤적, 작은 quad (10만 개에서 60 fps)
-./gs_window_renderer --scene scene_100k_sh0.gsw --shader-dir shaders --profile device_profile.yaml \
-    --fullscreen --fullscreen-mode-switch --trajectory bench --extent 2.2360679775
-# 화면 없이 속도만 재기
-./gs_window_renderer --scene scene_100k_sh0.gsw --shader-dir shaders --profile device_profile.yaml --bench 300
+cd ~/gs_window/renderer
+./run_demo.sh            # 정해진 눈 궤적을 반복 (10만 개, 작은 quad, 60 fps). Ctrl+C로 종료
+./run_demo.sh udp        # 눈 위치를 네트워크(UDP 47800)로 받기
+./run_demo.sh local      # 같은 보드의 얼굴 추적 프로그램에서 받기 (127.0.0.1:47800)
+./run_demo.sh ab         # 기본 quad와 작은 quad를 차례로 보여주기
+./run_demo.sh fps        # 실제 화면 fps 측정
+SCENE=300k QUAD=full ./run_demo.sh   # 장면과 quad 크기 바꾸기
 ```
+
+스크립트 원본은 `renderer/tools/run_demo.sh`입니다. 눈 위치 시험 송신은 `python3 send_eye_udp.py --host <보드 주소>`입니다.
 
 눈 위치를 네트워크로 받는 방법과 나머지 옵션은 `renderer/README.md`에 있습니다.
 

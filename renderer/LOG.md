@@ -284,3 +284,10 @@ gsplat 쪽은 이제 SH를 직접 평가한다. `scene_full.ply`의 GL 영상과
 - 화면에 실제로 그림이 제대로 나왔는지는 여기서 볼 수 없다(사용자 육안 확인 필요).
 - 네트워크 변경(11/16, 사용자 승인): **보드가 핫스팟 `gswin-board`(프로필 `gswin-board-ap`, 10.42.0.1)를 열고 데스크탑 `wlp132s0`이 붙는다**(프로필 `gswin-board`, never-default). 보드 AP의 기본 PMF 설정에서는 4-way handshake가 "IE in 3/4 msg does not match"로 실패해 `wifi-sec.pmf 1`(끔), rsn/ccmp로 고정했다. `~/.ssh/config`의 `rubikpi`는 10.42.0.1.
 - GPU 주파수 실측(화면 출력 중, 읽기 전용): 30만 개(30 fps)와 10만 개(41 fps) 모두 **315 MHz(최저)에 머물고 busy 45~70 %**. 조절기 `msm-adreno-tz`는 busy가 100 %에 가깝지 않으니 주파수를 올리지 않는다. `available_governors`에는 `msm-adreno-tz`만 있어 governor 교체가 아니라 `devfreq/min_freq`를 올리는 방식이 필요하다(root).
+
+## 2026-11-16 — 미팅 전 준비 3건
+- **보드 UDP 눈 위치 수신**: 데스크탑 → 보드(Wi-Fi, `eye.udp_bind=0.0.0.0`) 60 Hz 8초: 480개 중 475개 수신, 화면 60.2 fps 유지. 1초 dropout(valid=false) 동안 눈 위치 고정·tracking 플래그 해제 확인. 보드 안에서 30 Hz 송신(`send_eye_udp.py`, 127.0.0.1): 150개 전부 수신, 60.1 fps. CSV: `out/c2_board/udp_net.csv`.
+  - 발견: dropout이 끝나면 눈 위치가 한 프레임에 새 값으로 뛴다(시험에서 20 cm). 재획득 때 화면이 튄다 → 통합 4단계(필터/속도 제한)에서 처리 필요.
+  - 보드 시계는 NTP가 없어 실제와 4일 어긋나 있다. `t`로 지연을 재려면 같은 보드의 단조 시계를 쓰는 편이 낫다.
+- **quad 크기 비교**(보드 렌더, scene_100k_sh0, 눈 위치 5곳, `out/c2_board/extent_compare.json`): ±√5σ vs ±√8σ 40.1~41.2 dB, 평균 0.2~0.5/255 어두워짐, 10/255 이상 어두워진 픽셀 0.8~1.5 %(물체 윤곽과 검은 매트). gsplat 대비는 43.9~46.2 → 39.2~40.1 dB. 정지 영상에서는 거의 구별되지 않는다(`extent_center.jpg`, `extent_center_zoom.jpg`). 움직일 때의 차이는 모니터에서 육안 확인 필요(`./run_demo.sh ab`).
+- **실행 스크립트** `tools/run_demo.sh`(보드 `~/gs_window/renderer/run_demo.sh`): `demo`(기본, 궤적 반복) / `lr|fb|rise` / `udp` / `local` / `ab [초]` / `fps [프레임]`, 환경변수 `SCENE`, `QUAD`, `HUD`. 보드에서 각 모드 시험: fps·ab 정상, demo는 한 주기(30초)를 넘겨 1,830프레임 60 fps 후 SIGINT로 정상 종료, 없는 장면은 오류 메시지.
