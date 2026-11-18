@@ -348,3 +348,11 @@
 - `requirements-phaseB.lock.txt`: 맵 만들기 환경의 패키지 목록(56개).
 - 외장하드 `gs_window/handoff_2026-11-16/`: `gs_window_repo/`(저장소 사본), `gswin-cross.tar`(교차 빌드 이미지), `board_ready/`(보드용 실행 파일·셰이더·장면 4개), `maps/`(PLY 22개 + scene_meta.json). 원본과 체크섬 일치 확인.
 - GitHub: 이 데스크탑의 SSH 키로 GitHub 인증은 된다. 사용자가 비공개 저장소 `zeze0214/gs_window`를 만들었고 `main`을 push했다(원격 `origin`, SSH).
+
+## 2026-11-18 온라인 뷰어: 체험자 시점 시연 모드
+
+- `out/2026-11-13_classroom/web/gs_window_viewer.html`(아티팩트 Version 3)에 "체험자 시점 시연" 모드 추가. 관람자 화면(`renderer/tools/audience/audience.html`)과 같은 그림(눈, 창문, 시야, 눈 범위, 작은 화면)을 보드 없이 그린다.
+- 눈 위치 입력: 자동 경로(좌우→앞뒤→위, 8초씩) 또는 직접 조작(슬라이더, 작은 화면 드래그/휠, 방향키·W/S). 실제 추적 값이 아님을 화면에 표시.
+- 창문/눈 범위 값은 scene_meta.json의 임시 값을 페이지에 상수로 넣었다. 모니터 실제 값이 정해지면 같이 고쳐야 한다.
+- 로컬 사본이 `.wasm`만 찾아 `.bin`을 못 읽던 문제 수정(`.wasm` 실패 시 `.bin`).
+- 확인: 헤드리스 Chrome에서 `#demo`와 기본 화면 캡처. 실제 노트북 브라우저에서는 미확인.
