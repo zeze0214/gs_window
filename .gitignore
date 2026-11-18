@@ -36,3 +36,7 @@ __pycache__/
 /tools/platform-tools.zip
 *.gsw
 *.ply
+headtrack/calib.json
+headtrack/*.task
+headtrack/*.tflite
+__pycache__/

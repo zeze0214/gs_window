@@ -46,6 +46,7 @@ cd ~/gs_window/renderer
 ./run_demo.sh            # 정해진 눈 궤적을 반복 (10만 개, 작은 quad, 60 fps). Ctrl+C로 종료
 ./run_demo.sh udp        # 눈 위치를 네트워크(UDP 47800)로 받기
 ./run_demo.sh local      # 같은 보드의 얼굴 추적 프로그램에서 받기 (127.0.0.1:47800)
+./run_demo.sh track      # 보드의 웹캠 + NPU 얼굴 추적(~/headtrack)과 렌더러를 한 번에 실행
 ./run_demo.sh ab         # 기본 quad와 작은 quad를 차례로 보여주기
 ./run_demo.sh fps        # 실제 화면 fps 측정
 SCENE=300k QUAD=full ./run_demo.sh   # 장면과 quad 크기 바꾸기
@@ -56,6 +57,19 @@ SCENE=300k QUAD=full ./run_demo.sh   # 장면과 quad 크기 바꾸기
 스크립트 원본은 `renderer/tools/run_demo.sh`입니다. 눈 위치 시험 송신은 `python3 send_eye_udp.py --host <보드 주소>`입니다.
 
 눈 위치를 네트워크로 받는 방법과 나머지 옵션은 `renderer/README.md`에 있습니다.
+
+### 얼굴 추적 연결 (`headtrack/`)
+
+`headtrack/`는 팀원의 얼굴 추적 코드(원본 그대로)이고, `headtrack/eye_sender.py`만 연결용으로 추가한 파일입니다. 카메라 → 랜드마크 → 눈 위치 → 칼만 예측까지 `demo.py`와 같은 계산을 하고, 눈 위치(두 눈의 중점, 화면 좌표계, m)를 렌더러에 UDP로 보냅니다. 두 쪽의 화면 좌표계는 같습니다(원점 화면 중심, +x 오른쪽, +y 위, +z 관람자 쪽).
+
+```bash
+# 보드: ~/headtrack 에 headtrack/ 의 .py 와 모델, calib.json 을 두고
+./run_demo.sh track                      # 추적 + 렌더러 (CAMERA=N 으로 웹캠 번호)
+# 카메라 없이 연결만 시험 (정해진 경로를 움직이는 합성 얼굴)
+python3 headtrack/eye_sender.py --synth --duration 10      # 렌더러는 --eye-source udp 로 실행
+```
+
+`calib.json`의 화면 크기는 맵의 `scene_meta.json`과 같아야 합니다(`setup_screen.py --size 531x299 --res 1280x720 --cam-above <mm>`). `eye_sender.py --scene-meta <파일>`이 다르면 경고합니다.
 
 ### PC 화면에서 렌더러 실행 (Linux)
 

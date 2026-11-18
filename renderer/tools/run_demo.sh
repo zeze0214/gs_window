@@ -6,6 +6,7 @@
 #   ./run_demo.sh lr|fb|rise      one scripted path, loops until Ctrl+C
 #   ./run_demo.sh udp             eye position from the network (any host, UDP port 47800)
 #   ./run_demo.sh local           eye position from a tracker on this board (127.0.0.1:47800)
+#   ./run_demo.sh track           face tracking on this board (~/headtrack/eye_sender.py, NPU) + renderer, one command
 #   ./run_demo.sh ab [seconds]    default quad size, then the small quad size, [seconds] each (default 12)
 #   ./run_demo.sh fps [frames]    on-screen frame-rate measurement, prints a JSON summary (default 600)
 #
@@ -13,6 +14,8 @@
 #   SCENE=100k   50k | 100k | 200k | 300k                    (scene_<SCENE>_sh0.gsw)
 #   QUAD=small   small = +-sqrt(5) sigma (faster), full = +-sqrt(8) sigma
 #   HUD=0        1 shows fps / eye position on screen
+#   CAMERA=0     webcam number for "track" (v4l2-ctl --list-devices)
+#   TRACK_PY, TRACK_MODEL   python and landmark model for "track" (default ~/qai/bin/python, face_landmark_detector.tflite)
 #   AUDIENCE=1   0 = do not start the audience view server (../audience/audience_server.py, port 8080),
 #                restart = stop a running server first (after updating its files)
 set -u
@@ -60,9 +63,16 @@ case "$mode" in
                 run "$QUAD" --eye-source udp --set eye.udp_bind=0.0.0.0 ;;
     local)      echo "waiting for eye positions on 127.0.0.1:47800"
                 run "$QUAD" --eye-source udp ;;
+    track)      ht=${HEADTRACK:-$HOME/headtrack}; py=${TRACK_PY:-$HOME/qai/bin/python}
+                [ -f "$ht/eye_sender.py" ] || { echo "error: $ht/eye_sender.py not found"; exit 1; }
+                [ -x "$py" ] || { echo "error: $py not found (python with ai-edge-litert; set TRACK_PY)"; exit 1; }
+                (cd "$ht" && exec "$py" eye_sender.py --backend litert --model "${TRACK_MODEL:-face_landmark_detector.tflite}" \
+                    --camera "${CAMERA:-0}" --scene-meta ../gs_window/audience/scene_meta.json) 2>&1 | sed -u 's/^/[track] /' &
+                trap 'pkill -f "[e]ye_sender.py" 2>/dev/null' EXIT
+                run "$QUAD" --eye-source udp ;;
     ab)         secs=${2:-12}
                 echo "A: default quad (+-sqrt8 sigma), $secs s"; run full  --trajectory lr --duration "$secs" | tail -1
                 echo "B: small quad (+-sqrt5 sigma), $secs s";   run small --trajectory lr --duration "$secs" | tail -1 ;;
     fps)        run "$QUAD" --trajectory bench --frames "${2:-600}" ;;
-    *)          sed -n '2,16p' "$0"; exit 1 ;;
+    *)          sed -n '2,20p' "$0"; exit 1 ;;
 esac

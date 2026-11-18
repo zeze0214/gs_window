@@ -1,0 +1,5 @@
+# Rubik Pi 3 (Ubuntu, Python 3.12) — 테스트한 조합: ai-edge-litert + QNN 델리게이트
+ai-edge-litert
+numpy
+# OpenCV 5 는 Haar 얼굴 검출기가 빠져 있다 (tracker.py 는 없어도 동작하지만 4.x 가 더 검증됨)
+opencv-python<5

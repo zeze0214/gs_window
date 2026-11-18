@@ -1,0 +1,4 @@
+# 노트북 (Windows, Python 3.9~3.12) — 테스트한 조합: Python 3.11, mediapipe 1.2.3
+# mediapipe 가 opencv-contrib-python 을 함께 설치하므로 opencv-python 은 따로 넣지 않는다
+mediapipe
+numpy
