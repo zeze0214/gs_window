@@ -10,6 +10,8 @@ eye = midpoint between the two eyes in the screen frame (origin = screen centre,
 
     # board, USB webcam, NPU (renderer started with: ./run_demo.sh local)
     ~/qai/bin/python eye_sender.py --backend litert --model face_landmark_detector.tflite --camera N
+    # no camera, real landmark model: frames from a video file, looped at its frame rate
+    ~/qai/bin/python eye_sender.py --backend litert --model face_landmark_detector.tflite --video clip.mp4
     # no camera: synthetic face moving on a known path through the real geometry code (pipeline test)
     python3 eye_sender.py --synth --duration 10
 
@@ -94,9 +96,49 @@ class SynthSource:
         return t, lm + self.rng.normal(0, self.noise, lm.shape)
 
 
+class VideoFileCamera:
+    """A video file standing in for the webcam: looped, paced at the file's frame rate, optionally cropped,
+    resized to the camera resolution of calib.json so that the geometry sees webcam-sized frames."""
+
+    def __init__(self, path: str, size: tuple[int, int], crop=None):
+        self.path, self.size, self.crop = path, size, crop
+        self.cap = cv2.VideoCapture(path)
+        self.period = 1.0 / (self.cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        self.next_t = time.perf_counter()
+
+    def read(self):
+        ok, frame = self.cap.read()
+        if not ok:                                   # end of file: start again
+            self.cap.release()
+            self.cap = cv2.VideoCapture(self.path)
+            ok, frame = self.cap.read()
+            if not ok:
+                return False, None
+        if self.crop:
+            x, y, w, h = self.crop                   # may reach outside the frame: the edge pixels are repeated
+            fh, fw = frame.shape[:2]
+            pad = max(0, -x, -y, x + w - fw, y + h - fh)
+            if pad:
+                frame = cv2.copyMakeBorder(frame, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+            frame = frame[y + pad:y + pad + h, x + pad:x + pad + w]
+        frame = cv2.resize(frame, self.size, interpolation=cv2.INTER_LINEAR)
+        self.next_t += self.period
+        delay = self.next_t - time.perf_counter()
+        if delay > 0:
+            time.sleep(delay)
+        else:
+            self.next_t = time.perf_counter()        # running late: do not try to catch up
+        return True, frame
+
+    def release(self):
+        self.cap.release()
+
+
 # ---------------------------------------------------------------- main
 
 def open_camera(args, cam):
+    if args.video:
+        return VideoFileCamera(args.video, (cam.width, cam.height), args.video_crop)
     if args.gst:
         return cv2.VideoCapture(args.gst, cv2.CAP_GSTREAMER)
     if sys.platform.startswith("linux"):   # MJPG: 720p at 30 fps over USB 2 (same settings as demo.py)
@@ -130,6 +172,11 @@ def main():
     ap.add_argument("--model", help=".tflite path for the litert backends")
     ap.add_argument("--camera", type=int, default=0)
     ap.add_argument("--gst", help="GStreamer pipeline ending in appsink (CSI camera)")
+    ap.add_argument("--video", help="video file instead of a camera (looped; test without a webcam)")
+    ap.add_argument("--video-crop", type=int, nargs=4, metavar=("X", "Y", "W", "H"), help="part of the video frame to use")
+    ap.add_argument("--save-debug", help="write one camera frame with the found eye positions to this image file")
+    ap.add_argument("--search-every", type=int, default=5,
+                    help="while no face is found, run the (expensive) face search only on every Nth frame")
     ap.add_argument("--latency-ms", type=float, default=40.0, help="delay compensated by the Kalman prediction")
     ap.add_argument("--no-kalman", action="store_true", help="send the raw eye position")
     ap.add_argument("--reacquire-ms", type=float, default=120.0,
@@ -186,7 +233,12 @@ def main():
                     print("camera stopped delivering frames", flush=True)
                     break
                 t0 = time.perf_counter()
-                lm = backend(frame, int(t0 * 1000))
+                # Without a face the tracker scans a grid of regions (about 60 ms on the board), which would halve the
+                # frame rate and take CPU from the renderer: search on every Nth frame only.
+                if lost and args.search_every > 1 and n % args.search_every:
+                    lm = None
+                else:
+                    lm = backend(frame, int(t0 * 1000))
                 t_track = (time.perf_counter() - t0) * 1000
             now = time.perf_counter()
             dt, last_t = now - last_t, now
@@ -208,6 +260,13 @@ def main():
                 out = eye + glide
                 sent = out
                 n_valid += 1
+                if args.save_debug and n_valid == 60:          # after the tracker has settled on the face
+                    dbg = frame.copy()
+                    for p in lm:
+                        cv2.circle(dbg, (int(p[0]), int(p[1])), 1, (0, 255, 0), -1)
+                    for p in g.eye_pixels(lm):
+                        cv2.circle(dbg, (int(p[0]), int(p[1])), 8, (0, 200, 255), 2)
+                    cv2.imwrite(args.save_debug, dbg)
                 if args.synth:                                 # error against where the face will be when the frame is shown
                     ahead = 0.0 if args.no_kalman else args.latency_ms / 1000
                     if np.abs(glide).max() < 1.0:
@@ -234,7 +293,7 @@ def main():
             cap.release()
         if n > 30:
             print(f"\n=== eye_sender summary ({backend_name}) ===")
-            print(f"  sent {n} datagrams, face found in {100 * n_valid / n:.1f} %")
+            print(f"  sent {n} datagrams, face found in {100 * min(n_valid, n) / n:.1f} %")
             print(f"  rate {1 / np.median(dts[30:]):.1f} per second" + ("" if args.synth else f", landmark model median {np.median(track_ms[30:]):.2f} ms"))
             if errs:
                 e = np.array(errs[30:])

@@ -15,12 +15,20 @@
 #   QUAD=small   small = +-sqrt(5) sigma (faster), full = +-sqrt(8) sigma
 #   HUD=0        1 shows fps / eye position on screen
 #   CAMERA=0     webcam number for "track" (v4l2-ctl --list-devices)
+#   TRACK_SRC    other frame source for "track", e.g. TRACK_SRC="--video clip.mp4" or "--synth" (test without a webcam)
 #   TRACK_PY, TRACK_MODEL   python and landmark model for "track" (default ~/qai/bin/python, face_landmark_detector.tflite)
 #   AUDIENCE=1   0 = do not start the audience view server (../audience/audience_server.py, port 8080),
 #                restart = stop a running server first (after updating its files)
 set -u
 cd "$(dirname "$0")" || exit 1
 export GSW_PLATFORM=egl          # the SDL path crashes in the Adreno driver; EGL + GBM + KMS works
+
+# The renderer drives the display itself (KMS). A desktop session (weston) holds the display and makes the
+# renderer stop with "drmModeSetCrtc: Permission denied": stop it for this boot (user-level service, no sudo).
+if pgrep -x weston >/dev/null; then
+    echo "stopping the desktop session (weston) so the renderer can use the display; it comes back after a reboot"
+    systemctl --user stop weston-autostart.service 2>/dev/null; sleep 1
+fi
 
 SCENE=${SCENE:-100k}
 QUAD=${QUAD:-small}
@@ -67,7 +75,7 @@ case "$mode" in
                 [ -f "$ht/eye_sender.py" ] || { echo "error: $ht/eye_sender.py not found"; exit 1; }
                 [ -x "$py" ] || { echo "error: $py not found (python with ai-edge-litert; set TRACK_PY)"; exit 1; }
                 (cd "$ht" && exec "$py" eye_sender.py --backend litert --model "${TRACK_MODEL:-face_landmark_detector.tflite}" \
-                    --camera "${CAMERA:-0}" --scene-meta ../gs_window/audience/scene_meta.json) 2>&1 | sed -u 's/^/[track] /' &
+                    ${TRACK_SRC:---camera ${CAMERA:-0}} --quiet --scene-meta ../gs_window/audience/scene_meta.json) 2>&1 | sed -u 's/^/[track] /' &
                 trap 'pkill -f "[e]ye_sender.py" 2>/dev/null' EXIT
                 run "$QUAD" --eye-source udp ;;
     ab)         secs=${2:-12}
