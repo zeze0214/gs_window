@@ -18,6 +18,16 @@ Source videos: [left-right](docs/media/scene_100k_lr_h264.mp4) · [up-down](docs
 
 ![3DGS map](docs/media/map_viewer.jpg)
 
+**Web viewer** (`docs/viewer/`). The map in a browser: drag to orbit, switch between 300k / 100k / 50k Gaussians. Its "viewer pose demo" mode (the button labelled 체험자 시점 시연, or open the page with `#demo`) draws the eye, the monitor and the view frustum on the map, with the eye moved by a scripted path, sliders or the mouse. No board needed.
+
+![Web viewer, viewer pose demo mode](docs/media/viewer_pose_demo.jpg)
+
+```bash
+cd docs/viewer && python3 -m http.server 8000     # then open http://localhost:8000/ (or http://localhost:8000/#demo)
+```
+
+The page has to be served over HTTP as above; opening `index.html` by double-click does not load the scene files.
+
 **Audience view.** The screen that everyone other than the viewer watches on a projector. The viewer's eye (orange), the monitor (yellow) and the visible range (blue) are drawn live on the map, with the viewer's own picture in the lower right corner.
 
 ![Audience view](docs/media/audience_view.jpg)
@@ -75,6 +85,7 @@ A small web server on the board receives the eye position from the renderer and 
 | `renderer/` | Renderer sources (`src/`), shaders, scene file conversion (`pack.py`), cross-build setup for the board (`cross/`), launcher and audience view (`tools/`) |
 | `headtrack/` | Face tracking code and the link to the renderer (`eye_sender.py`). Setup and calibration are described in `headtrack/README.md` (Korean) |
 | `out/<session>/` | Map description (`scene_meta.json`) and the web viewer page |
+| `docs/viewer/` | Web viewer of the map (`index.html` + scene files), see Demo |
 | `docs/media/` | Images and videos used in this document |
 | `tools/` | Helper scripts such as the board's serial console |
 
