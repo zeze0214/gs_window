@@ -334,7 +334,7 @@ tilted-window check: the same PLY packed with a synthetic window yawed 17, tilte
 compared at three eye positions with SH degree 1 when the PLY has it (the delivered `map_from_screen`
 is an axis permutation and would not catch a mistake in the rotation code).
 
-Measured numbers and their interpretation are in `LOG.md`.
+Measured numbers are kept in the local experiment log (not part of the repository).
 
 For the board (C2/C3): render the same five eye positions with `--batch` on the board, copy the PNGs
 back and compare them with the desktop `*_gsplat.png` references (PSNR and signed mean). The 8-bit

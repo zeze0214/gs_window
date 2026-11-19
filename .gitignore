@@ -10,15 +10,11 @@
 __pycache__/
 *.pyc
 
-# Deliverables are large binaries (kept on the external drive); only the small text results are tracked.
+# Deliverables are large binaries (kept on the external drive). Tracked: the map description the code reads
+# and the web viewer page. Evaluation results stay local.
 /out/**
 !/out/*/
-!/out/*/README.md
 !/out/*/scene_meta.json
-!/out/*/eval.md
-!/out/*/eval.json
-!/out/*/opacity_sweep.md
-!/out/*/deliverables.json
 !/out/*/web/
 /out/*/web/**
 !/out/*/web/gs_window_viewer.html
@@ -40,3 +36,9 @@ headtrack/calib.json
 headtrack/*.task
 headtrack/*.tflite
 __pycache__/
+
+# Experiment process and records stay local (a separate write-up is made from them).
+/LOG.md
+/renderer/LOG.md
+/CHECKLIST.md
+/PHASE_B_REVISION*.md
