@@ -1,0 +1,880 @@
+{
+ "schema_version": 1,
+ "status": "provisional crop / window / eye volume (awaiting the team's values)",
+ "session": "2026-11-13_classroom",
+ "units": "m",
+ "frame": {
+  "name": "tag",
+  "origin": "centre of AprilTag ID0",
+  "x": "ID0 -> ID1 (right)",
+  "y": "away from the viewer, into the scene",
+  "z": "up (normal of the plane through the four tag centres)",
+  "handedness": "right",
+  "axes_from": "tag CENTRES only (independent of the detector corner order)"
+ },
+ "ply": {
+  "file": "scene_100k.ply",
+  "format": "standard INRIA 3DGS PLY, float32, metric tag frame (no normalisation)",
+  "properties": "x y z nx ny nz f_dc_0..2 f_rest_0..44 opacity scale_0..2 rot_0..3 object_id",
+  "num_gaussians": 100000,
+  "sh_degree": 3,
+  "activations": {
+   "opacity": "sigmoid",
+   "scale": "exp",
+   "rotation": "normalise, order (w, x, y, z)",
+   "color": "0.5 + SH; f_rest is channel-major: [R coeffs][G coeffs][B coeffs]"
+  },
+  "bounds_m": {
+   "min": [
+    -0.4203000068664551,
+    -0.03060000017285347,
+    -0.021900000050663948
+   ],
+   "max": [
+    1.1203999519348145,
+    0.6599000096321106,
+    0.2985999882221222
+   ]
+  },
+  "trained_with": "gsplat classic rasterisation (no antialiasing)"
+ },
+ "alignment": {
+  "B3_criteria": {
+   "plane_fit_rms_mm": 2.306,
+   "plane_rms_vs_frame_z0_mm": 2.329,
+   "plane_fit_rms_lt_2mm": false,
+   "tag_edge_std_mm": 0.342,
+   "tag_edge_std_lt_1mm": true,
+   "id1_x_gt_0": true,
+   "id2_id3_y_gt_0": true,
+   "camera_z_min_m": 0.1518,
+   "all_cameras_z_gt_0": true,
+   "B3_pass": false
+  },
+  "B3_note": "plane-fit RMS of the 16 tag corners exceeds 2 mm because the tag sheets are physically tilted (1-6 deg, they straddle the mat edge); each tag is planar to < 0.3 mm and the four centres are coplanar to < 0.7 mm. The frame uses the centres only.",
+  "scale": {
+   "used": "b_keyboard",
+   "reason": "|a-b| = 1.78 % > 1 %: scale from keyboard, tags for frame only",
+   "candidates_relative_to_tag_edge": {
+    "a_tag_edge_73mm": 1.0,
+    "b_keyboard_430.2mm": 0.98216,
+    "c_box_120x92x30mm": 0.98524,
+    "depth_sensor": 0.9749
+   },
+   "note": "a value r means: lengths in the map are r x the lengths obtained with the tag-edge scale"
+  }
+ },
+ "tags": {
+  "edge_m_nominal": 0.073,
+  "centers_m": {
+   "tag0": [
+    -0.0,
+    -0.0,
+    -0.0
+   ],
+   "tag1": [
+    0.72244,
+    0.0,
+    -0.00065
+   ],
+   "tag2": [
+    0.71955,
+    0.31066,
+    2e-05
+   ],
+   "tag3": [
+    0.00472,
+    0.32281,
+    -0.00064
+   ]
+  },
+  "removed_squares": [
+   {
+    "id": 0,
+    "center": [
+     0.0,
+     0.0,
+     -0.0
+    ],
+    "axes": [
+     [
+      0.999958,
+      -0.009168,
+      0.0
+     ],
+     [
+      0.009168,
+      0.999958,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "half": [
+     0.04595,
+     0.04595,
+     0.01
+    ],
+    "edge_m": 0.07191
+   },
+   {
+    "id": 1,
+    "center": [
+     0.72244,
+     -0.0,
+     -0.00065
+    ],
+    "axes": [
+     [
+      0.998812,
+      -0.048723,
+      0.0
+     ],
+     [
+      0.048723,
+      0.998812,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "half": [
+     0.046,
+     0.046,
+     0.01
+    ],
+    "edge_m": 0.07199
+   },
+   {
+    "id": 2,
+    "center": [
+     0.71955,
+     0.31066,
+     2e-05
+    ],
+    "axes": [
+     [
+      0.999396,
+      -0.034749,
+      0.0
+     ],
+     [
+      0.034749,
+      0.999396,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "half": [
+     0.04571,
+     0.04571,
+     0.01
+    ],
+    "edge_m": 0.07142
+   },
+   {
+    "id": 3,
+    "center": [
+     0.00471,
+     0.32281,
+     -0.00064
+    ],
+    "axes": [
+     [
+      0.999777,
+      -0.021098,
+      0.0
+     ],
+     [
+      0.021098,
+      0.999777,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      1.0
+     ]
+    ],
+    "half": [
+     0.04573,
+     0.04573,
+     0.01
+    ],
+    "edge_m": 0.07147
+   }
+  ]
+ },
+ "crop_box": {
+  "min": [
+   -0.42,
+   -0.03,
+   -0.02
+  ],
+  "max": [
+   1.12,
+   0.66,
+   0.3
+  ],
+  "status": "approved by user 2026-11-16 (wider option; right side softer, map may be re-captured after the VR trial)"
+ },
+ "floor_plane": {
+  "status": "measured (offset only)",
+  "normal": [
+   0.0,
+   0.0,
+   1.0
+  ],
+  "d": -0.00309,
+  "equation": "z = -0.0031 m (normal . p = d in the map frame); height above the desk mat = z - d",
+  "offset_evidence_mm": {
+   "box_bottom_corners_triangulated": [
+    -3.6,
+    -0.7,
+    -3.2,
+    -3.1,
+    -3.0,
+    -2.2
+   ],
+   "box_bottom_median": -3.09,
+   "mat_gaussians_area_weighted_median": -1.45,
+   "mat_gaussians_used": 5216
+  },
+  "uncertainty": "offset +-2 mm; tilt against the frame z axis not resolvable (< ~1 deg): the mat is textureless and its Gaussians scatter by +-5 mm, so the plane is NOT fitted to them",
+  "mat_extent_xy_m": {
+   "min": [
+    0.005,
+    -0.02
+   ],
+   "max": [
+    0.72,
+    0.321
+   ],
+   "note": "rectangle between the tag columns (black desk mat)"
+  },
+  "mat_color_rgb": [
+   0.078,
+   0.163,
+   0.191
+  ],
+  "use": "virtual-object support, collision proxy, filling the hole left by a moved object"
+ },
+ "objects": [
+  {
+   "id": 1,
+   "name": "side_clutter_1",
+   "center": [
+    -0.1355,
+    0.3735,
+    0.1373
+   ],
+   "size": [
+    0.5177,
+    0.4659,
+    0.2384
+   ],
+   "min": [
+    -0.3944,
+    0.1406,
+    0.018
+   ],
+   "max": [
+    0.1233,
+    0.6064,
+    0.2565
+   ],
+   "gaussians": 54476,
+   "height_above_floor_m": 0.2787,
+   "gaussians_with_id": 103098
+  },
+  {
+   "id": 2,
+   "name": "keyboard",
+   "center": [
+    0.3504,
+    0.3535,
+    0.0542
+   ],
+   "size": [
+    0.425,
+    0.1061,
+    0.096
+   ],
+   "min": [
+    0.1379,
+    0.3005,
+    0.0062
+   ],
+   "max": [
+    0.5629,
+    0.4066,
+    0.1022
+   ],
+   "gaussians": 43799,
+   "height_above_floor_m": 0.1089,
+   "gaussians_with_id": 105716
+  },
+  {
+   "id": 3,
+   "name": "back_clutter_3",
+   "center": [
+    0.4245,
+    0.5116,
+    0.1306
+   ],
+   "size": [
+    0.5544,
+    0.0951,
+    0.156
+   ],
+   "min": [
+    0.1473,
+    0.464,
+    0.0526
+   ],
+   "max": [
+    0.7017,
+    0.5591,
+    0.2085
+   ],
+   "gaussians": 25284,
+   "height_above_floor_m": 0.229,
+   "gaussians_with_id": 43566
+  },
+  {
+   "id": 4,
+   "name": "green_scarf_folded",
+   "center": [
+    0.5562,
+    0.1381,
+    0.0453
+   ],
+   "size": [
+    0.205,
+    0.2394,
+    0.0762
+   ],
+   "min": [
+    0.4537,
+    0.0184,
+    0.0072
+   ],
+   "max": [
+    0.6587,
+    0.2578,
+    0.0834
+   ],
+   "gaussians": 21041,
+   "height_above_floor_m": 0.0884,
+   "gaussians_with_id": 38626
+  },
+  {
+   "id": 5,
+   "name": "coffee_cup_red_sleeve",
+   "center": [
+    0.2111,
+    0.2604,
+    0.0607
+   ],
+   "size": [
+    0.0853,
+    0.0792,
+    0.1103
+   ],
+   "min": [
+    0.1684,
+    0.2208,
+    0.0056
+   ],
+   "max": [
+    0.2537,
+    0.3,
+    0.1158
+   ],
+   "gaussians": 15031,
+   "height_above_floor_m": 0.1206,
+   "gaussians_with_id": 35116
+  },
+  {
+   "id": 6,
+   "name": "rubik_pi_box_upright",
+   "center": [
+    0.3309,
+    0.1651,
+    0.0497
+   ],
+   "size": [
+    0.1218,
+    0.0353,
+    0.0831
+   ],
+   "min": [
+    0.2701,
+    0.1475,
+    0.0082
+   ],
+   "max": [
+    0.3918,
+    0.1827,
+    0.0912
+   ],
+   "gaussians": 12075,
+   "height_above_floor_m": 0.0968,
+   "gaussians_with_id": 23997
+  },
+  {
+   "id": 7,
+   "name": "side_clutter_7",
+   "center": [
+    -0.2747,
+    0.0744,
+    0.0923
+   ],
+   "size": [
+    0.132,
+    0.2084,
+    0.1745
+   ],
+   "min": [
+    -0.3407,
+    -0.0298,
+    0.0051
+   ],
+   "max": [
+    -0.2087,
+    0.1786,
+    0.1796
+   ],
+   "gaussians": 8747,
+   "height_above_floor_m": 0.2033,
+   "gaussians_with_id": 13172
+  },
+  {
+   "id": 8,
+   "name": "side_clutter_8",
+   "center": [
+    1.0446,
+    0.2922,
+    0.1069
+   ],
+   "size": [
+    0.065,
+    0.1383,
+    0.2002
+   ],
+   "min": [
+    1.0121,
+    0.223,
+    0.0068
+   ],
+   "max": [
+    1.0771,
+    0.3613,
+    0.207
+   ],
+   "gaussians": 5497,
+   "height_above_floor_m": 0.2176,
+   "gaussians_with_id": 7061
+  },
+  {
+   "id": 9,
+   "name": "side_clutter_9",
+   "center": [
+    0.921,
+    0.0474,
+    0.0921
+   ],
+   "size": [
+    0.0258,
+    0.0934,
+    0.0696
+   ],
+   "min": [
+    0.908,
+    0.0007,
+    0.0573
+   ],
+   "max": [
+    0.9339,
+    0.094,
+    0.1269
+   ],
+   "gaussians": 4826,
+   "height_above_floor_m": 0.1312,
+   "gaussians_with_id": 5134
+  },
+  {
+   "id": 10,
+   "name": "black_cat_figure",
+   "center": [
+    0.3294,
+    0.2617,
+    0.0346
+   ],
+   "size": [
+    0.0208,
+    0.0354,
+    0.0585
+   ],
+   "min": [
+    0.319,
+    0.244,
+    0.0053
+   ],
+   "max": [
+    0.3398,
+    0.2794,
+    0.0638
+   ],
+   "gaussians": 1667,
+   "height_above_floor_m": 0.0677,
+   "gaussians_with_id": 3688
+  },
+  {
+   "id": 11,
+   "name": "side_clutter_11",
+   "center": [
+    -0.2705,
+    0.2448,
+    0.0103
+   ],
+   "size": [
+    0.104,
+    0.0908,
+    0.0108
+   ],
+   "min": [
+    -0.3226,
+    0.1994,
+    0.005
+   ],
+   "max": [
+    -0.2185,
+    0.2902,
+    0.0157
+   ],
+   "gaussians": 948,
+   "height_above_floor_m": 0.0224,
+   "gaussians_with_id": 2988
+  },
+  {
+   "id": 12,
+   "name": "side_clutter_12",
+   "center": [
+    -0.3972,
+    0.1309,
+    0.0753
+   ],
+   "size": [
+    0.0432,
+    0.1278,
+    0.1374
+   ],
+   "min": [
+    -0.4188,
+    0.067,
+    0.0066
+   ],
+   "max": [
+    -0.3756,
+    0.1948,
+    0.144
+   ],
+   "gaussians": 647,
+   "height_above_floor_m": 0.1539,
+   "gaussians_with_id": 1023
+  },
+  {
+   "id": 13,
+   "name": "side_clutter_13",
+   "center": [
+    0.9616,
+    0.5682,
+    0.0819
+   ],
+   "size": [
+    0.0337,
+    0.0524,
+    0.1166
+   ],
+   "min": [
+    0.9447,
+    0.542,
+    0.0236
+   ],
+   "max": [
+    0.9784,
+    0.5943,
+    0.1402
+   ],
+   "gaussians": 551,
+   "height_above_floor_m": 0.1434,
+   "gaussians_with_id": 941
+  }
+ ],
+ "hide_spots": [
+  {
+   "type": "lateral",
+   "position_m": [
+    0.26,
+    0.258,
+    0.017
+   ],
+   "object_size_m": 0.04,
+   "occluder": "rubik_pi_box_upright",
+   "eye_move_to_reveal_m": 0.05,
+   "direction": "head to the left",
+   "also_revealed_by": {},
+   "visibility_from_centre": 0.003
+  },
+  {
+   "type": "lateral",
+   "position_m": [
+    0.39,
+    0.278,
+    0.017
+   ],
+   "object_size_m": 0.04,
+   "occluder": "rubik_pi_box_upright",
+   "eye_move_to_reveal_m": 0.075,
+   "direction": "head to the right",
+   "also_revealed_by": {},
+   "visibility_from_centre": 0.0
+  },
+  {
+   "type": "vertical",
+   "position_m": [
+    0.594,
+    0.343,
+    0.017
+   ],
+   "object_size_m": 0.04,
+   "occluder": "green_scarf_folded",
+   "eye_move_to_reveal_m": 0.138,
+   "direction": "head up (stand)",
+   "also_revealed_by": {},
+   "visibility_from_centre": 0.03
+  },
+  {
+   "type": "vertical",
+   "position_m": [
+    0.644,
+    0.293,
+    0.017
+   ],
+   "object_size_m": 0.04,
+   "occluder": "green_scarf_folded",
+   "eye_move_to_reveal_m": 0.213,
+   "direction": "head up (stand)",
+   "also_revealed_by": {},
+   "visibility_from_centre": 0.004
+  }
+ ],
+ "window": {
+  "status": "TBD (provisional)",
+  "screen": {
+   "width_m": 0.531,
+   "height_m": 0.299,
+   "resolution_px": [
+    1280,
+    720
+   ]
+  },
+  "window_anchor": {
+   "center_m": [
+    0.361,
+    -0.03,
+    0.1495
+   ],
+   "right": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "up": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "normal_towards_viewer": [
+    0.0,
+    -1.0,
+    0.0
+   ]
+  },
+  "screen_frame": "origin = screen centre, +x right, +y up, +z towards the viewer; scene at z < 0",
+  "map_from_screen": [
+   [
+    1.0,
+    0.0,
+    0.0,
+    0.361
+   ],
+   [
+    0.0,
+    0.0,
+    -1.0,
+    -0.03
+   ],
+   [
+    0.0,
+    1.0,
+    0.0,
+    0.1495
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  ],
+  "screen_from_map": [
+   [
+    1.0,
+    0.0,
+    0.0,
+    -0.361
+   ],
+   [
+    0.0,
+    0.0,
+    1.0,
+    -0.1495
+   ],
+   [
+    -0.0,
+    -1.0,
+    -0.0,
+    -0.03
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ]
+  ],
+  "projection": "off-axis frustum through the screen rectangle: focal_px = eye_z * resolution / size, principal point = foot of the eye on the screen"
+ },
+ "eye_volume_seated": {
+  "status": "TBD (provisional)",
+  "screen_frame": {
+   "min": [
+    -0.2,
+    0.0,
+    0.3
+   ],
+   "max": [
+    0.2,
+    0.2,
+    0.6
+   ]
+  },
+  "map_frame": {
+   "min": [
+    0.161,
+    -0.63,
+    0.1495
+   ],
+   "max": [
+    0.561,
+    -0.33,
+    0.3495
+   ]
+  }
+ },
+ "eye_volume_max": {
+  "status": "TBD (provisional)",
+  "screen_frame": {
+   "min": [
+    -0.25,
+    0.0,
+    0.3
+   ],
+   "max": [
+    0.25,
+    0.35,
+    0.6
+   ]
+  },
+  "map_frame": {
+   "min": [
+    0.111,
+    -0.63,
+    0.1495
+   ],
+   "max": [
+    0.611,
+    -0.33,
+    0.4995
+   ]
+  },
+  "upper_limit_basis": "top of the volume = highest map z at which capture frames exist at several positions (no extrapolation); see capture_camera_height",
+  "caveat": "capture cameras were 0.0-0.25 m in front of the front tag row, looking down 25-75 deg; a viewer further back sees the scene along flatter rays than most capture frames"
+ },
+ "capture_camera_height": {
+  "take02": {
+   "n": 300,
+   "z_min_m": 0.152,
+   "z_max_m": 0.561,
+   "x_range_m": [
+    0.21,
+    0.59
+   ],
+   "y_range_m": [
+    -0.235,
+    0.191
+   ],
+   "frames_per_height_band": {
+    "0.10-0.15": 0,
+    "0.15-0.20": 10,
+    "0.20-0.25": 50,
+    "0.25-0.30": 84,
+    "0.30-0.35": 39,
+    "0.35-0.40": 32,
+    "0.40-0.45": 57,
+    "0.45-0.50": 4,
+    "0.50-0.55": 5,
+    "0.55-0.60": 19,
+    "0.60-0.65": 0
+   }
+  },
+  "take01": {
+   "n": 300,
+   "z_min_m": 0.153,
+   "z_max_m": 0.49,
+   "x_range_m": [
+    0.013,
+    0.5
+   ],
+   "y_range_m": [
+    -0.233,
+    0.114
+   ],
+   "frames_per_height_band": {
+    "0.10-0.15": 0,
+    "0.15-0.20": 40,
+    "0.20-0.25": 3,
+    "0.25-0.30": 12,
+    "0.30-0.35": 73,
+    "0.35-0.40": 88,
+    "0.40-0.45": 59,
+    "0.45-0.50": 25,
+    "0.50-0.55": 0,
+    "0.55-0.60": 0,
+    "0.60-0.65": 0
+   }
+  }
+ }
+}
