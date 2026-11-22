@@ -4,6 +4,41 @@ This project makes a monitor look like a window. A real desk scene is captured a
 
 Face tracking (NPU) and rendering (GPU) both run on one Rubik Pi 3 board. Team project for KAIST AIS405 (Introduction to On-Device AI).
 
+## Quick start
+
+**A. Demo on the board (already set up).** The board holds the renderer, the maps, the face model and a provisional `calib.json`. Nothing has to be cloned or built.
+
+1. Plug the HDMI monitor and the USB webcam into the board, then power it on and wait about 30 seconds.
+2. Join the Wi-Fi network `gswin-board` from a laptop (ask the team for the Wi-Fi and login passwords).
+3. Log in and start the demo:
+
+   ```bash
+   ssh ubuntu@10.42.0.1
+   cd ~/gs_window/renderer
+   ./run_demo.sh            # scripted eye path, no webcam needed (checks the picture)
+   ./run_demo.sh track      # webcam + NPU face tracking + renderer
+   ```
+
+4. Open `http://10.42.0.1:8080/` in the laptop's browser for the audience view. Stop the demo with Ctrl+C.
+
+**B. Working on the code on a PC.**
+
+```bash
+git clone git@github.com:zeze0214/gs_window.git
+cd gs_window
+git restore --source origin/maps --worktree -- gsw ply     # map files (about 77 MB) from the maps branch
+```
+
+After that, `gsw/` holds the scene files for the renderer and `ply/` the maps. Three things are not in the repository and have to be prepared on each machine:
+
+| What | How |
+|---|---|
+| Python packages for face tracking | `pip install -r headtrack/requirements-laptop.txt` (on the board: `requirements-board.txt`) |
+| Face model (`face_landmarker.task` on a laptop, `face_landmark_detector.tflite` on the board) | `headtrack/README.md`, sections 4-3 and 5-4 |
+| `headtrack/calib.json` (screen size and webcam calibration, different for every monitor and webcam) | `python headtrack/setup_screen.py`, then the calibration in `headtrack/README.md`, section 6 |
+
+Then see [Running](#running): the link test without a camera is the fastest way to check that everything works.
+
 ## Demo
 
 What the monitor shows while the eye moves (100k-Gaussian map, scripted eye path).
@@ -89,13 +124,13 @@ A small web server on the board receives the eye position from the renderer and 
 | `docs/media/` | Images and videos used in this document |
 | `tools/` | Helper scripts such as the board's serial console |
 
-Map files (`*.ply`), scene files for the board (`*.gsw`), face models (`*.tflite`, `*.task`) and the cross-build docker image are too large for the repository. They are on the team's external drive under `gs_window/handoff_2026-11-16/`.
+Map files (`ply/*.ply`) and scene files for the renderer (`gsw/*.gsw`) are on the separate `maps` branch so that `main` stays small (see Quick start). Face models (`*.tflite`, `*.task`) are not in the repository; `headtrack/README.md` says where to download them. The cross-build docker image is built from `renderer/cross/Dockerfile`.
 
 ## Running
 
 ### Demo on the board
 
-Put the executable, `shaders/`, `device_profile.yaml`, the `*.gsw` files and `run_demo.sh` in `~/gs_window/renderer/` on the board. The picture goes straight to HDMI; stop with Ctrl+C.
+The team's board is already set up this way. On a new board, put the executable, `shaders/`, `device_profile.yaml`, the `*.gsw` files and `run_demo.sh` in `~/gs_window/renderer/`. The picture goes straight to HDMI; stop with Ctrl+C.
 
 ```bash
 cd ~/gs_window/renderer
@@ -113,17 +148,19 @@ SCENE=300k QUAD=full ./run_demo.sh   # other map size and splat size
 ### Testing the link without a camera
 
 ```bash
-# terminal 1: renderer (Linux PC)
-./renderer/build/gs_window_renderer --scene scene_100k_sh0.gsw --shader-dir renderer/shaders \
+# terminal 1: renderer (Linux PC, built as described below)
+./renderer/build/gs_window_renderer --scene gsw/scene_100k_sh0.gsw --shader-dir renderer/shaders \
     --profile renderer/device_profile.yaml --eye-source udp
 # terminal 2: synthetic face moving along a known path
 python3 headtrack/eye_sender.py --synth --duration 20
 ```
 
+The picture in the renderer window moves left-right, near-far and up-down, and the sender prints a summary with the number of datagrams sent. The synthetic mode needs only `numpy` and `opencv`, no face model and no `calib.json`.
+
 ### Building the renderer for the board (docker)
 
 ```bash
-docker load -i gswin-cross.tar            # or: docker build -t gswin-cross:22.04 renderer/cross
+docker build -t gswin-cross:22.04 renderer/cross      # once
 cd renderer
 docker run --rm -u $(id -u):$(id -g) -v "$PWD":/src -w /src gswin-cross:22.04 bash -c \
   'cmake -S . -B build_arm64 -DCMAKE_TOOLCHAIN_FILE=/src/cross/toolchain-aarch64.cmake -DCMAKE_BUILD_TYPE=Release && cmake --build build_arm64 -j 8'
@@ -133,13 +170,19 @@ The result is `renderer/build_arm64/gs_window_renderer`. In Windows PowerShell d
 
 ### Building the renderer on a PC (Linux)
 
-Needs `cmake`, a C++17 compiler, `libsdl2-dev` and `libgles-dev`. Build steps and options are in `renderer/README.md`.
+Needs `cmake`, a C++17 compiler, `libsdl2-dev` and `libgles-dev`.
+
+```bash
+cmake -S renderer -B renderer/build -DCMAKE_BUILD_TYPE=Release && cmake --build renderer/build -j 8
+```
+
+Options are described in `renderer/README.md`.
 
 ### Converting a map into a scene file for the board
 
 ```bash
-python renderer/pack.py --ply scene_100k_sh0.ply --meta out/2026-11-13_classroom/scene_meta.json \
-    --profile renderer/device_profile.yaml --out scene_100k_sh0.gsw
+python renderer/pack.py --ply ply/scene_100k_sh0.ply --meta out/2026-11-13_classroom/scene_meta.json \
+    --profile renderer/device_profile.yaml --out gsw/scene_100k_sh0.gsw
 ```
 
 ### Rebuilding the map from scratch
@@ -148,12 +191,14 @@ Needs Linux with an NVIDIA GPU. Install the packages listed in `requirements-pha
 
 ## Connecting to the board
 
-- The board opens the Wi-Fi hotspot `gswin-board` (board address 10.42.0.1). A PC joins it, adds its SSH public key to `~/.ssh/authorized_keys` on the board, and logs in with `ssh ubuntu@10.42.0.1`.
+- The board opens the Wi-Fi hotspot `gswin-board` by itself about 30 seconds after power-on (board address 10.42.0.1). A PC joins it and logs in with `ssh ubuntu@10.42.0.1` and the board's password; adding the PC's SSH public key to `~/.ssh/authorized_keys` on the board removes the password prompt.
+- While the hotspot is on, neither the board nor a PC connected to it has internet over that Wi-Fi. For internet on the board, switch it to a known network with `nmcli con up <name>`; the hotspot comes back after a reboot.
+- If the renderer stops with `drmModeSetCrtc: Permission denied`, a desktop session holds the display: run `systemctl --user stop weston-autostart.service` and start the demo again (`run_demo.sh` normally does this by itself).
 - The debug UART (CH343, 115200) is read with `tools/board_serial.sh`.
 - If the board boots into emergency mode, run `udevadm trigger --action=change /dev/sda2; systemctl default` on the console.
 
 ## Status
 
 - The map, the renderer and the audience view have been run on the board.
-- The link between face tracking and the renderer has been checked with a synthetic face only. Running a real webcam and the NPU model together with the renderer on the board is still to be done.
+- The link between face tracking and the renderer has been checked with a synthetic face, and on the board with the NPU model reading a recorded video (`./run_demo.sh track` with `TRACK_SRC`). A real webcam on the board is still to be done, including the webcam's focal-length calibration.
 - The size and position of the monitor are provisional. Once the demo monitor is chosen, `scene_meta.json` and `calib.json` get the measured values.
