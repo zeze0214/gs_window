@@ -19,6 +19,8 @@
 #   TRACK_PY, TRACK_MODEL   python and landmark model for "track" (default ~/qai/bin/python, face_landmark_detector.tflite)
 #   AUDIENCE=1   0 = do not start the audience view server (../audience/audience_server.py, port 8080),
 #                restart = stop a running server first (after updating its files)
+#   TOUCH=1      0 = no touch input. 1 = take taps from headtrack/touch_view.py on any host (UDP port 47802)
+#                and drag the Rubik Pi box (interact.object_id in device_profile.yaml) along the desk
 set -u
 cd "$(dirname "$0")" || exit 1
 export GSW_PLATFORM=egl          # the SDL path crashes in the Adreno driver; EGL + GBM + KMS works
@@ -37,6 +39,11 @@ scene_file="scene_${SCENE}_sh0.gsw"
 [ -f "$scene_file" ] || { echo "error: $scene_file not found in $(pwd)"; exit 1; }
 extent() { [ "$1" = full ] && echo 2.8284271247 || echo 2.2360679775; }
 hud() { [ "$HUD" = 1 ] && echo --hud || echo --no-hud; }
+touch_opts=()
+if [ "${TOUCH:-1}" != 0 ]; then
+    touch_opts=(--touch --set interact.touch_bind=0.0.0.0)
+    echo "touch input: UDP port 47802 (laptop: python touch_view.py --capture N --board <this board>)"
+fi
 
 # Audience view: a laptop on the same network opens http://<this board>:8080/ in a browser and sees the map
 # with the viewer's eye and view frustum. The server keeps running after the renderer stops.
@@ -59,7 +66,8 @@ fi
 run() {   # run <quad> <extra renderer options...>
     local q=$1; shift
     ./gs_window_renderer --scene "$scene_file" --shader-dir shaders --profile device_profile.yaml \
-        --fullscreen --fullscreen-mode-switch --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 "$@" \
+        --fullscreen --fullscreen-mode-switch --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 \
+        "${touch_opts[@]}" "$@" \
         2> >(trap '' INT; exec grep --line-buffered -v -E 'Branch|^$|Build Date|QUALCOMM build|Compiler Version|Build Config|Driver Path|Driver Version|Process Name|PFP:|Pre-rotation|MSM_GEM_NEW|GEM Handle' >&2)
 }
 

@@ -67,6 +67,18 @@ eye:
   udp_bind: "127.0.0.1"        # proposal
   udp_port: 47800              # proposal
 
+# Object move: drag one object of the map by touching the screen (headtrack/touch_view.py sends the taps).
+# The object moves only when the finger moves; moving the head while holding it changes nothing.
+interact:
+  touch: false                 # true / --touch: take touch events on touch_bind:touch_port
+  touch_bind: "127.0.0.1"      # run_demo.sh uses 0.0.0.0 (the laptop sends over Wi-Fi)
+  touch_port: 47802
+  object_id: 6                 # scene_meta.json "objects": 6 = rubik_pi_box_upright (2026-11-13 map)
+  pick_margin_m: 0.02          # the object's box is grown by this much for picking
+  highlight: 0.12              # brightening while held (0 = none)
+  hold_timeout_s: 1.0          # held and no touch message for this long -> released
+  offset: null                 # [dx, dy, dz] m, screen frame: draw the object moved (tests; --move-object)
+
 mock:
   trajectory_period_s: 6.0     # one full cycle of a scripted trajectory
   trajectory_overshoot: 1.0    # 1.0 = sweep exactly to the eye_volume_max faces; > 1 exercises the soft stop

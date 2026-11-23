@@ -19,6 +19,7 @@ layout(location = 4) in vec4 a_sh0_opacity;   // SH degree-0 coefficients (RGB),
 layout(location = 5) in vec3 a_sh1_0;         // SH degree-1 coefficients (map frame), only if u_sh_degree >= 1
 layout(location = 6) in vec3 a_sh1_1;
 layout(location = 7) in vec3 a_sh1_2;
+layout(location = 8) in float a_obj;          // object id (0 = none), see scene_meta.json "objects"
 
 uniform vec3 u_eye;              // eye position, screen frame [m], z > 0
 uniform vec2 u_viewport;         // render target size [px]
@@ -29,6 +30,11 @@ uniform vec3 u_near_far_aware;   // x: near [m], y: far [m], z: 1.0 = opacity-aw
 uniform int u_sh_degree;         // 0 or 1
 uniform mat3 u_map_from_screen;  // rotation part (SH directions are evaluated in the map frame)
 uniform float u_color_max;       // upper colour clamp (a huge value = no clamp, the gsplat convention)
+// Object move (touch drag): the Gaussians of object u_move_obj are translated by u_move_offset
+// (screen frame [m]) and, while held, brightened by u_move_highlight. u_move_obj < 0.5 = no object.
+uniform float u_move_obj;
+uniform vec3 u_move_offset;
+uniform float u_move_highlight;
 
 flat out vec4 v_color;           // rgb, opacity
 out vec2 v_uv;                   // position inside the quad in units of sigma
@@ -37,7 +43,10 @@ const float SH_C0 = 0.28209479177387814;
 const float SH_C1 = 0.4886025119029199;
 
 void main() {
-    vec3 t = a_pos - u_eye;                 // eye -> Gaussian
+    // A pure translation leaves the covariance unchanged; only the centre moves.
+    bool moved = u_move_obj > 0.5 && abs(a_obj - u_move_obj) < 0.5;
+    vec3 pos = moved ? a_pos + u_move_offset : a_pos;
+    vec3 t = pos - u_eye;                   // eye -> Gaussian
     float depth = -t.z;                     // distance in front of the eye plane (> 0 when visible)
     float opacity = a_sh0_opacity.a;
     float alpha_min = u_params.z;
@@ -104,5 +113,6 @@ void main() {
         vec3 d = normalize(u_map_from_screen * t);
         rgb += SH_C1 * (-d.y * a_sh1_0 + d.z * a_sh1_1 - d.x * a_sh1_2);
     }
+    if (moved) rgb = mix(rgb, vec3(1.0), u_move_highlight);
     v_color = vec4(clamp(rgb, 0.0, u_color_max), opacity);
 }

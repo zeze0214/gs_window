@@ -24,6 +24,7 @@
 | `bench_model.py` | 카메라 없이 모델 추론 시간 측정 (CPU vs NPU) | | ✓ |
 | `test_geometry.py` | 합성 데이터로 계산 검증 (카메라 불필요) | ✓ | ✓ |
 | `setup_screen.py` | 새 컴퓨터 · 모니터 규격으로 `calib.json` 만들기 | ✓ | ✓ |
+| `touch_view.py` | HDMI 캡처 동글 화면을 전체 화면으로 띄우고, 터치 · 드래그를 보드 렌더러로 보내 Rubik Pi 상자를 옮김 | ✓ | |
 | `requirements-laptop.txt` | 노트북 파이썬 패키지 | ✓ | |
 | `requirements-board.txt` | 보드 파이썬 패키지 | | ✓ |
 | `docs/headtrack_code_structure.pptx` | 코드 구조 · 물체 옮기기 계획 발표 자료 | | |

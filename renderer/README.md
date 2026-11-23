@@ -299,6 +299,33 @@ In the code this is `gsw::EyeSample`; every source implements `gsw::EyeSource::p
 * Alternative if JSON parsing cost or datagram size matters on the board: a packed little-endian
   struct `<4s H H d 3f B` (magic "GSWE", version, flags, t, eye, valid) on the same port.
 
+## Object move (touch drag)
+
+One object of the map (default: object 6, `rubik_pi_box_upright`) can be dragged along the desk by
+touching the screen. Built for the setup where a laptop with a touchscreen shows the board's HDMI
+picture through a USB capture dongle: `headtrack/touch_view.py` shows the picture full screen and sends
+the taps to the renderer.
+
+* Enable with `--touch` (or `interact.touch: true`); `run_demo.sh` does this unless `TOUCH=0`, bound to
+  all interfaces. Settings: `interact.*` in `device_profile.yaml`.
+* Message: UDP port 47802, one JSON object per datagram:
+  `{"touch": "down" | "move" | "up", "uv": [u, v]}` (u, v in [0, 1] of the picture, origin top-left)
+  or `{"touch": "reset"}`. Every datagram is used, in arrival order. `bad=` on the HUD counts rejects.
+* Picking: the tap becomes a ray from the current eye through that point of the screen (screen size
+  from the profile, so it must be the laptop's display size). If the ray hits the object's box (1..99 %
+  bounds of its Gaussians, grown by `interact.pick_margin_m`), the object is held and brightened.
+* Dragging ("option B"): the object moves by how far the finger moved, measured on a horizontal plane
+  (map up) at the height where the ray entered the box, both rays from the current eye. Moving the
+  head while holding the object does not move it. It stays inside the map's bounding box and behind
+  the screen plane; one message moves it at most 15 cm. Held with no message for
+  `interact.hold_timeout_s` (1 s) = released (`touch_view.py` re-sends while the finger is down).
+* Drawing: the object's Gaussians get a per-instance object id (attribute 8) and the vertex shader adds
+  the offset to their centres (a translation leaves the covariance unchanged), so the cost is one
+  compare per Gaussian. Known limits: the place the object stood shows a hole (the desk under it was
+  never seen); sides the capture never saw look thin; the order stays the offline back-to-front sort,
+  so a box dragged far can blend wrongly with objects it passes.
+* Offscreen checks: `--move-object DX DY DZ` draws the object moved (screen frame, metres).
+
 ## Instrumentation
 
 * Per frame: `frame_ms` (CPU wall time of the whole frame), `cpu_ms` (input + sort + GL submission),
