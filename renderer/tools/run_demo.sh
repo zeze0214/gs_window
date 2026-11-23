@@ -20,6 +20,9 @@
 #   TRACK_PY, TRACK_MODEL   python and landmark model for "track" (default ~/qai/bin/python, face_landmark_detector.tflite)
 #   AUDIENCE=1   0 = do not start the audience view server (../audience/audience_server.py, port 8080),
 #                restart = stop a running server first (after updating its files)
+#   OUTPUT=hdmi  stream = no display on the board: the picture goes over the network (TCP port 47803) to
+#                headtrack/touch_view.py --stream <this board> on a laptop, whose screen is then the window
+#                (set screen.width_m / height_m in device_profile.yaml to the laptop's display)
 #   TOUCH=1      0 = no touch input. 1 = take taps from headtrack/touch_view.py on any host (UDP port 47802)
 #                and drag the Rubik Pi box (interact.object_id in device_profile.yaml) along the desk
 set -u
@@ -28,7 +31,8 @@ export GSW_PLATFORM=egl          # the SDL path crashes in the Adreno driver; EG
 
 # The renderer drives the display itself (KMS). A desktop session (weston) holds the display and makes the
 # renderer stop with "drmModeSetCrtc: Permission denied": stop it for this boot (user-level service, no sudo).
-if pgrep -x weston >/dev/null; then
+OUTPUT=${OUTPUT:-hdmi}
+if [ "$OUTPUT" != stream ] && pgrep -x weston >/dev/null; then
     echo "stopping the desktop session (weston) so the renderer can use the display; it comes back after a reboot"
     systemctl --user stop weston-autostart.service 2>/dev/null; sleep 1
 fi
@@ -40,6 +44,13 @@ scene_file="scene_${SCENE}_sh0.gsw"
 [ -f "$scene_file" ] || { echo "error: $scene_file not found in $(pwd)"; exit 1; }
 extent() { [ "$1" = full ] && echo 2.8284271247 || echo 2.2360679775; }
 hud() { [ "$HUD" = 1 ] && echo --hud || echo --no-hud; }
+out_opts=(--fullscreen --fullscreen-mode-switch)
+if [ "$OUTPUT" = stream ]; then
+    out_opts=(--stream "${STREAM_PORT:-47803}")
+    for ip in $(hostname -I); do echo "picture over the network: laptop runs  python touch_view.py --stream $ip"; done
+elif [ "$OUTPUT" != hdmi ]; then
+    echo "error: OUTPUT must be hdmi or stream"; exit 1
+fi
 touch_opts=()
 if [ "${TOUCH:-1}" != 0 ]; then
     touch_opts=(--touch --set interact.touch_bind=0.0.0.0)
@@ -67,7 +78,7 @@ fi
 run() {   # run <quad> <extra renderer options...>
     local q=$1; shift
     ./gs_window_renderer --scene "$scene_file" --shader-dir shaders --profile device_profile.yaml \
-        --fullscreen --fullscreen-mode-switch --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 \
+        "${out_opts[@]}" --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 \
         "${touch_opts[@]}" "$@" \
         2> >(trap '' INT; exec grep --line-buffered -v -E 'Branch|^$|Build Date|QUALCOMM build|Compiler Version|Build Config|Driver Path|Driver Version|Process Name|PFP:|Pre-rotation|MSM_GEM_NEW|GEM Handle' >&2)
 }

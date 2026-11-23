@@ -79,6 +79,14 @@ interact:
   hold_timeout_s: 1.0          # held and no touch message for this long -> released
   offset: null                 # [dx, dy, dz] m, screen frame: draw the object moved (tests; --move-object)
 
+# Network picture: no display on the board, the frames go as JPEG over TCP to headtrack/touch_view.py
+# --stream on a laptop, whose screen is then the window (screen.* must be the laptop's display size).
+stream:
+  port: 0                      # 0 = off (display output); run_demo.sh OUTPUT=stream / --stream uses 47803
+  bind: "0.0.0.0"
+  quality: 80                  # JPEG quality 1-100
+  fps: 30                      # frame-rate limit (there is no vsync without a display)
+
 mock:
   trajectory_period_s: 6.0     # one full cycle of a scripted trajectory
   trajectory_overshoot: 1.0    # 1.0 = sweep exactly to the eye_volume_max faces; > 1 exercises the soft stop

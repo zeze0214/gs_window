@@ -1,7 +1,9 @@
-"""Laptop screen as the window, with touch: shows the board's HDMI picture (USB HDMI capture dongle)
-full screen and sends every tap / drag to the renderer on the board, which moves an object of the map
-(default: the Rubik Pi box) along the desk.
+"""Laptop screen as the window, with touch: shows the board's picture full screen and sends every
+tap / drag to the renderer on the board, which moves an object of the map (default: the Rubik Pi box)
+along the desk. The picture comes either over the network (no extra hardware) or from a USB HDMI
+capture card on the board's HDMI output.
 
+    python touch_view.py --stream 172.20.60.18          # network picture (board: OUTPUT=stream ./run_demo.sh ...)
     python touch_view.py --list                         # which capture device number is the dongle
     python touch_view.py --capture 1                    # full screen, board at 10.42.0.1
     python touch_view.py --capture 1 --board 192.168.0.42 --windowed
@@ -27,7 +29,9 @@ from __future__ import annotations
 import argparse
 import json
 import socket
+import struct
 import sys
+import threading
 import time
 
 import cv2
@@ -61,6 +65,71 @@ class TouchSender:
     def keepalive(self):
         if self.down and time.monotonic() - self.last_send > KEEPALIVE_S:
             self.send("move", self.uv)
+
+
+class StreamReceiver:
+    """Frames from the renderer's network picture output (renderer --stream PORT, run_demo.sh OUTPUT=stream).
+
+    Per frame: "GSWF" u32 jpeg_bytes u16 width u16 height u32 frame_number, then the JPEG (little-endian).
+    A background thread keeps only the newest decoded frame and reconnects when the board restarts."""
+
+    def __init__(self, host: str, port: int):
+        self.addr = (host, port)
+        self.lock = threading.Lock()
+        self.frame = None
+        self.seq = 0            # frames received since start (the main loop shows a frame once per change)
+        self.state = f"connecting to {host}:{port}"
+        self.stop = False
+        self.bytes = 0
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def latest(self):
+        with self.lock:
+            return self.frame, self.seq
+
+    def _read(self, sock, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("the board closed the connection")
+            buf += chunk
+        return bytes(buf)
+
+    def _run(self):
+        while not self.stop:
+            try:
+                with socket.create_connection(self.addr, timeout=2.0) as sock:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    sock.settimeout(5.0)
+                    self.state = f"connected to {self.addr[0]}:{self.addr[1]}"
+                    while not self.stop:
+                        hdr = self._read(sock, 16)
+                        if hdr[:4] != b"GSWF":
+                            raise ConnectionError("not a gs_window picture stream")
+                        size, w, h, _num = struct.unpack("<IHHI", hdr[4:])
+                        if size > 16 * 1024 * 1024:
+                            raise ConnectionError("frame too large")
+                        data = self._read(sock, size)
+                        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                        if img is None:
+                            continue
+                        with self.lock:
+                            self.frame = img
+                            self.seq += 1
+                            self.bytes += size
+            except (OSError, ConnectionError) as e:
+                self.state = f"no picture from {self.addr[0]}:{self.addr[1]} ({e}); retrying"
+                time.sleep(1.0)
+
+
+def waiting_picture(w: int, h: int, text: str) -> np.ndarray:
+    img = np.zeros((h, w, 3), np.uint8)
+    cv2.putText(img, text, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 200, 255), 2)
+    cv2.putText(img, "start the renderer on the board with OUTPUT=stream (run_demo.sh)", (20, 80),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (200, 200, 200), 1)
+    return img
 
 
 def open_capture(index: int, width: int, height: int, fps: int):
@@ -103,7 +172,10 @@ def test_pattern(w: int, h: int) -> np.ndarray:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", default="10.42.0.1", help="address of the board (renderer)")
+    ap.add_argument("--stream", metavar="BOARD[:PORT]",
+                    help="picture over the network from the board (renderer --stream, port 47803) instead of a "
+                         "capture device; touches go to the same board unless --board is given")
+    ap.add_argument("--board", help="address of the board (renderer); default: the --stream host, else 10.42.0.1")
     ap.add_argument("--port", type=int, default=47802, help="renderer touch port (interact.touch_port)")
     ap.add_argument("--capture", type=int, default=1, help="capture device number of the HDMI dongle (see --list)")
     ap.add_argument("--size", default="1280x720", help="capture size to ask the dongle for (the board sends 1280x720)")
@@ -118,8 +190,17 @@ def main():
         return
     w, h = (int(v) for v in args.size.lower().split("x"))
 
+    receiver = None
+    if args.stream:
+        host, _, port = args.stream.partition(":")
+        receiver = StreamReceiver(host, int(port) if port else 47803)
+        if not args.board:
+            args.board = host
+    if not args.board:
+        args.board = "10.42.0.1"
+
     cap = None
-    if not args.test_pattern:
+    if not args.test_pattern and receiver is None:
         cap = open_capture(args.capture, w, h, args.fps)
         if cap is None:
             raise SystemExit(f"cannot open capture device {args.capture} (python touch_view.py --list)")
@@ -141,6 +222,16 @@ def main():
             sender.down, sender.uv = False, uv
             sender.send("up", uv)
 
+    def handle_key(key: int):
+        if key == ord("r"):
+            sender.send("reset")
+        elif key == ord("d"):
+            state["marker"] = not state["marker"]
+        elif key == ord("f"):
+            state["fullscreen"] = not state["fullscreen"]
+            cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN,
+                                  cv2.WINDOW_FULLSCREEN if state["fullscreen"] else cv2.WINDOW_NORMAL)
+
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
     if state["fullscreen"]:
         cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
@@ -149,11 +240,34 @@ def main():
     cv2.setMouseCallback(WINDOW, on_mouse)
     print(f"sending touches to {args.board}:{args.port}  (r = put the object back, f = full screen, q = quit)")
 
-    frame = test_pattern(w, h) if cap is None else None
+    frame = test_pattern(w, h) if cap is None and receiver is None else None
     misses = 0
+    shown_seq, report_t, report_seq, report_bytes = 0, time.monotonic(), 0, 0
     try:
         while True:
-            if cap is not None:
+            if receiver is not None:
+                img, seq = receiver.latest()
+                if img is None:
+                    frame = waiting_picture(w, h, receiver.state)
+                elif seq == shown_seq:   # nothing new: keep the window responsive without redrawing
+                    sender.keepalive()
+                    key = cv2.waitKey(2) & 0xFF
+                    if key in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                        break
+                    if key != 255:
+                        handle_key(key)
+                    continue
+                else:
+                    frame, shown_seq = img, seq
+                now = time.monotonic()
+                if now - report_t >= 2.0:
+                    with receiver.lock:
+                        total = receiver.bytes
+                    n = receiver.seq - report_seq
+                    if n:
+                        print(f"picture: {n / (now - report_t):.1f} fps, {(total - report_bytes) / n / 1024:.0f} KB/frame")
+                    report_t, report_seq, report_bytes = now, receiver.seq, total
+            elif cap is not None:
                 ok, img = cap.read()
                 if ok:
                     frame, misses = img, 0
@@ -174,17 +288,13 @@ def main():
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
-            if key == ord("r"):
-                sender.send("reset")
-            elif key == ord("d"):
-                state["marker"] = not state["marker"]
-            elif key == ord("f"):
-                state["fullscreen"] = not state["fullscreen"]
-                cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN,
-                                      cv2.WINDOW_FULLSCREEN if state["fullscreen"] else cv2.WINDOW_NORMAL)
+            if key != 255:
+                handle_key(key)
             if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:   # window closed with the mouse
                 break
     finally:
+        if receiver is not None:
+            receiver.stop = True
         if sender.down:
             sender.send("up", sender.uv)
         if cap is not None:

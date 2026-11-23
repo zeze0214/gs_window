@@ -16,9 +16,11 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "eye_input.h"
+#include "frame_stream.h"
 #include "gl_util.h"
 #include "hud.h"
 #include "object_drag.h"
@@ -94,6 +96,12 @@ Object move (drag an object of the map, e.g. the Rubik Pi box, by touching the s
   --move-object DX DY DZ  draw object interact.object_id moved by (DX, DY, DZ) m in the screen frame
                           (offscreen checks; clamped like a drag)       (interact.offset)
 
+Network picture (no display on the board: the frames go to headtrack/touch_view.py --stream on a laptop)
+  --stream PORT           render without a display and send every frame as JPEG over TCP to the viewer
+                          that connects to stream.bind:PORT (default bind 0.0.0.0)   (stream.port)
+                          stream.quality = JPEG quality 1-100 (default 80), stream.fps = frame rate
+                          limit (default 30). Needs libturbojpeg.so.0 on the board.
+
 Stats
   --csv PATH              per-frame CSV                    (stats.csv)
   --stats-jsonl PATH      per-frame JSON lines, "-" = stdout (stats.jsonl)
@@ -161,6 +169,7 @@ bool knownKey(const std::string& k) {
         "stats.csv", "stats.jsonl", "stats.udp",
         "interact.touch", "interact.touch_bind", "interact.touch_port", "interact.object_id", "interact.pick_margin_m",
         "interact.highlight", "interact.hold_timeout_s", "interact.offset",
+        "stream.port", "stream.bind", "stream.quality", "stream.fps",
     };
     if (k.rfind("device.", 0) == 0) return true;   // free-form description of the device
     for (const char* key : kKeys)
@@ -219,6 +228,7 @@ bool parseArgs(int argc, char** argv, Options& o, std::string& err) {
         else if (a == "--stats-jsonl") { if (!need(i, 1)) return false; set("stats.jsonl", argv[++i]); }
         else if (a == "--stats-udp") { if (!need(i, 1)) return false; set("stats.udp", argv[++i]); }
         else if (a == "--touch") set("interact.touch", "true");
+        else if (a == "--stream") { if (!need(i, 1)) return false; set("stream.port", argv[++i]); }
         else if (a == "--move-object") {
             if (!need(i, 3)) return false;
             for (int k = 1; k <= 3; ++k) {
@@ -822,7 +832,10 @@ int main(int argc, char** argv) {
 
     const bool bench = opt.bench > 0;
     const bool offscreen = opt.offscreen || !opt.batch.empty();
-    const bool hidden = offscreen || bench || opt.hidden || opt.print_gl;
+    // Network picture: no display is used at all (headless context, frames read back from the FBO).
+    const int stream_port = static_cast<int>(prof.num("stream.port", 0));
+    const bool stream_on = stream_port > 0 && !offscreen && !bench && !opt.print_gl;
+    const bool hidden = offscreen || bench || opt.hidden || opt.print_gl || stream_on;
 
     int win_w = res_w, win_h = res_h;
     {
@@ -1166,6 +1179,28 @@ int main(int argc, char** argv) {
         fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), drag.status().c_str());
     }
 
+    std::unique_ptr<FrameStreamer> streamer;
+    std::vector<uint8_t> stream_buf;
+    double stream_period = 0;
+    if (stream_on) {
+        const double fps = prof.num("stream.fps", 30.0);
+        const int quality = static_cast<int>(prof.num("stream.quality", 80));
+        const std::string bind = prof.str("stream.bind", "0.0.0.0");
+        if (!(fps > 0 && fps <= 240)) {
+            fprintf(stderr, "error: stream.fps must be in (0, 240]\n");
+            return 2;
+        }
+        streamer = std::make_unique<FrameStreamer>();
+        if (!streamer->start(bind, stream_port, quality, err)) {
+            fprintf(stderr, "error: %s\n", err.c_str());
+            return 3;
+        }
+        stream_period = 1.0 / fps;
+        fprintf(stderr, "stream: %dx%d JPEG q%d, up to %.0f fps, waiting for a viewer on %s:%d "
+                        "(laptop: python touch_view.py --stream <this board>)\n",
+                rw, rh, quality, fps, bind.c_str(), stream_port);
+    }
+
     StatsRecorder recorder;
     {
         const std::string csv = prof.str("stats.csv"), jsonl = prof.str("stats.jsonl"), udp = prof.str("stats.udp");
@@ -1269,6 +1304,7 @@ int main(int argc, char** argv) {
                                 es.limited ? "  LIMIT (eye_volume_max soft stop)" : "",
                                 safety.clampActive() ? "" : "  !! EYE LIMIT OFF (no eye_volume_max) !!"));
             if (touch) lines.push_back("touch " + touch->status() + "  " + drag.status());
+            if (streamer) lines.push_back("stream " + streamer->status());
             if (!hidden && (rw != draw_w || rh != draw_h)) lines.push_back(fmt("render %dx%d scaled to display %dx%d", rw, rh, draw_w, draw_h));
             hud.draw(lines, rw, rh, hud_scale);
         }
@@ -1280,8 +1316,15 @@ int main(int argc, char** argv) {
         }
         gpu.end();
         const double t1 = nowSeconds();
+        if (streamer && streamer->connected()) {   // read back (waits for the GPU) and hand over to the encoder
+            if (target.readRgba8(stream_buf)) streamer->submit(stream_buf, rw, rh);
+        }
         if (hidden) glFinish();   // no swap on a hidden window: wait for the GPU so the timing is meaningful
         else platform->swap();
+        if (stream_period > 0) {   // no vsync without a display: pace the loop to stream.fps
+            const double wait = t0 + stream_period - nowSeconds();
+            if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+        }
         const double t2 = nowSeconds();
 
         FrameStats fs;
@@ -1328,6 +1371,7 @@ int main(int argc, char** argv) {
     }
     recorder.flush(true);
     if (touch) fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), drag.status().c_str());
+    if (streamer) fprintf(stderr, "stream: %s\n", streamer->status().c_str());
 
     if (!opt.screenshot.empty()) {
         std::vector<uint8_t> pixels;
