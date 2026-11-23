@@ -164,6 +164,17 @@ python touch_view.py --capture 1                    # full screen; r = put the b
 `renderer/device_profile.yaml` (`screen.width_m`, `height_m`) and `headtrack/calib.json` must hold the
 laptop's display size (15.6" 16:9 = 0.3454 x 0.1943 m), and the webcam sits on the laptop's top edge.
 
+Without a capture card the picture can go over the network instead (adds roughly 30-50 ms of delay;
+`renderer/README.md`, "Network picture"):
+
+```bash
+OUTPUT=stream CAMERA=2 ./run_demo.sh track            # board: no display needed, port 47803
+```
+
+```powershell
+python touch_view.py --stream 172.20.60.18          # laptop: picture from the board, touches back to it
+```
+
 ### Testing the link without a camera
 
 ```bash
