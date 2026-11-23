@@ -96,6 +96,11 @@ Object move (drag an object of the map, e.g. the Rubik Pi box, by touching the s
   --move-object DX DY DZ  draw object interact.object_id moved by (DX, DY, DZ) m in the screen frame
                           (offscreen checks; clamped like a drag)       (interact.offset)
 
+Scene scale (the whole map on a smaller screen)
+  --scene-scale K         show the map at K times its real size (render.scene_scale, default 1). K < 1 =
+                          a miniature, e.g. 0.65 on a 34.5 cm wide laptop for a map made for a 53 cm screen.
+                          Head tracking stays consistent; the allowed eye range shrinks by K in real metres.
+
 Network picture (no display on the board: the frames go to headtrack/touch_view.py --stream on a laptop)
   --stream PORT           render without a display and send every frame as JPEG over TCP to the viewer
                           that connects to stream.bind:PORT (default bind 0.0.0.0)   (stream.port)
@@ -160,7 +165,7 @@ bool knownKey(const std::string& k) {
         "pack.float_format", "pack.sh_degree_stored",
         "render.quad_extent_sigma", "render.opacity_aware_extent", "render.sh_degree", "render.cov_dilation_px2",
         "render.alpha_min", "render.alpha_max", "render.near_m", "render.far_m", "render.frustum_clamp_margin",
-        "render.sort", "render.color_clamp_max", "render.target_format", "render.render_resolution_px",
+        "render.sort", "render.color_clamp_max", "render.scene_scale", "render.target_format", "render.render_resolution_px",
         "display.fullscreen", "display.fullscreen_mode_switch", "display.vsync", "display.hud", "display.window_px",
         "eye.source", "eye.default", "eye.soft_stop_margin_m", "eye.timeout_s", "eye.min_z_m", "eye.udp_bind",
         "eye.udp_port",
@@ -228,6 +233,7 @@ bool parseArgs(int argc, char** argv, Options& o, std::string& err) {
         else if (a == "--stats-jsonl") { if (!need(i, 1)) return false; set("stats.jsonl", argv[++i]); }
         else if (a == "--stats-udp") { if (!need(i, 1)) return false; set("stats.udp", argv[++i]); }
         else if (a == "--touch") set("interact.touch", "true");
+        else if (a == "--scene-scale") { if (!need(i, 1)) return false; set("render.scene_scale", argv[++i]); }
         else if (a == "--stream") { if (!need(i, 1)) return false; set("stream.port", argv[++i]); }
         else if (a == "--move-object") {
             if (!need(i, 3)) return false;
@@ -800,6 +806,32 @@ int main(int argc, char** argv) {
         if (res_h <= 0) res_h = 64;
     }
 
+    // Scene scale k: the map is shown k times its real size (k < 1 = a miniature, so a screen smaller than the
+    // one the map was made for still shows the whole scene). Scaling the scene by k about the screen centre is
+    // the same as keeping the scene and scaling the screen and the viewer's eye by 1/k, so from here on the
+    // screen size is in map units and every measured eye position (tracker, --eye) is divided by k.
+    const double scene_scale = prof.num("render.scene_scale", 1.0);
+    if (!(scene_scale >= 0.05 && scene_scale <= 20.0)) {
+        fprintf(stderr, "error: render.scene_scale must be in [0.05, 20]\n");
+        return 2;
+    }
+    const float inv_scale = static_cast<float>(1.0 / scene_scale);
+    if (scene_scale != 1.0 && !opt.print_gl) {
+        screen_w_m *= inv_scale;
+        screen_h_m *= inv_scale;
+        fprintf(stderr, "scene scale %.3f: the map is shown at %.0f %% of its real size (screen %.4f x %.4f m in map units)\n",
+                scene_scale, scene_scale * 100.0, screen_w_m, screen_h_m);
+        const Box3& v = scene.eye_volume_max;
+        if (v.valid)
+            fprintf(stderr, "scene scale %.3f: eye_volume_max allows the viewer's eye at x %.2f..%.2f, y %.2f..%.2f, "
+                            "z %.2f..%.2f m from the real screen\n", scene_scale, v.lo[0] * scene_scale,
+                    v.hi[0] * scene_scale, v.lo[1] * scene_scale, v.hi[1] * scene_scale, v.lo[2] * scene_scale,
+                    v.hi[2] * scene_scale);
+    }
+    auto toMapEye = [&](float e[3]) {
+        for (int i = 0; i < 3; ++i) e[i] *= inv_scale;
+    };
+
     SortMode sort_mode = SortMode::kFixed;
     if (!parseSort(prof.str("render.sort", "fixed"), sort_mode)) {
         fprintf(stderr, "error: render.sort must be fixed, z or dist\n");
@@ -1067,12 +1099,14 @@ int main(int argc, char** argv) {
         }
         std::vector<uint8_t> pixels;
         for (const Job& j : jobs) {
-            if (scene.eye_volume_max.valid && !scene.eye_volume_max.contains(j.eye))
+            float e[3] = {j.eye[0], j.eye[1], j.eye[2]};   // measured eye -> map units (render.scene_scale)
+            toMapEye(e);
+            if (scene.eye_volume_max.valid && !scene.eye_volume_max.contains(e))
                 fprintf(stderr, "note: eye (%.3f, %.3f, %.3f) is outside eye_volume_max (offscreen mode does not clamp)\n",
-                        j.eye[0], j.eye[1], j.eye[2]);
-            const double sort_ms = renderer.sortForEye(sort_mode, j.eye);
+                        e[0], e[1], e[2]);
+            const double sort_ms = renderer.sortForEye(sort_mode, e);
             const double t0 = nowSeconds();
-            renderScene(j.eye);
+            renderScene(e);
             glFinish();
             const double render_ms = (nowSeconds() - t0) * 1e3;
             if (!target.readRgba8(pixels) || !writePng(j.out, pixels.data(), rw, rh, 4, opt.out_alpha)) {
@@ -1106,7 +1140,7 @@ int main(int argc, char** argv) {
         }
     }
     if (opt.have_eye)
-        for (int i = 0; i < 3; ++i) sc.default_eye[i] = opt.eye[i];
+        for (int i = 0; i < 3; ++i) sc.default_eye[i] = opt.eye[i] * inv_scale;
     // The start / fallback eye goes through the same limits as every sample (principle 10).
     EyeSafety safety(sc);
     if (!opt.eye_safety) {
@@ -1276,6 +1310,7 @@ int main(int argc, char** argv) {
         source->handleInput(input, dt);
         EyeSample sample;
         const bool got = source->poll(t0 - t_start, sample);
+        if (got && src_name != "mock") toMapEye(sample.eye);   // tracker eyes are real metres (render.scene_scale)
         const EyeState& es = safety.update(got ? &sample : nullptr, t0 - t_start);
 
         if (touch) {   // touches are turned into rays from the eye this frame is drawn with
@@ -1293,8 +1328,9 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 3; ++i) last_eye[i] = es.eye[i];
         if (hud_on) {
             std::vector<std::string> lines;
-            lines.push_back(fmt("gs_window C1  %u Gaussians  %dx%d  sort=%s  extent=%.2f  SH%d", renderer.count(), rw, rh,
-                                sortName(sort_mode), rp.extent_sigma, rp.sh_degree));
+            lines.push_back(fmt("gs_window C1  %u Gaussians  %dx%d  sort=%s  extent=%.2f  SH%d%s", renderer.count(), rw, rh,
+                                sortName(sort_mode), rp.extent_sigma, rp.sh_degree,
+                                scene_scale != 1.0 ? fmt("  scale %.2f", scene_scale).c_str() : ""));
             lines.push_back(hud_gpu_ms >= 0
                                 ? fmt("fps %6.1f  frame %6.2f ms  cpu %5.2f ms  gpu %5.2f ms", hud_fps, hud_frame_ms, hud_cpu_ms, hud_gpu_ms)
                                 : fmt("fps %6.1f  frame %6.2f ms  cpu %5.2f ms  gpu n/a", hud_fps, hud_frame_ms, hud_cpu_ms));

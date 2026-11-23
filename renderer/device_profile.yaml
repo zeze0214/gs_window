@@ -42,6 +42,8 @@ render:
   far_m: 100.0
   frustum_clamp_margin: 0.3    # principle 6: clamp limit = real frustum edge + margin * half-extent
   sort: fixed                  # fixed (offline order, default) | z | dist (per-frame CPU sort, test only)
+  scene_scale: 1.0             # show the map at this fraction of its real size (< 1 = miniature: the whole map fits
+                               # a smaller screen, e.g. 0.65 on a 34.5 cm laptop for a map made for 53 cm)
   color_clamp_max: null        # null = no upper clamp of the SH colour (gsplat convention); 1.0 = clamp to [0, 1]
   target_format: rgba8         # rgba8 (default, direct to the window when sizes match) | rgb10_a2 (10-bit FBO, experimental)
   render_resolution_px: null   # null = screen.resolution_px in fullscreen / offscreen, window size when windowed;
