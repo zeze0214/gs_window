@@ -15,6 +15,7 @@
 #   QUAD=small   small = +-sqrt(5) sigma (faster), full = +-sqrt(8) sigma
 #   HUD=0        1 shows fps / eye position on screen
 #   CAMERA=0     webcam number for "track" (v4l2-ctl --list-devices)
+#   CAM_FULL_FPS=1  0 = let the webcam drop to a lower frame rate in dim light (the camera's default)
 #   TRACK_SRC    other frame source for "track", e.g. TRACK_SRC="--video clip.mp4" or "--synth" (test without a webcam)
 #   TRACK_PY, TRACK_MODEL   python and landmark model for "track" (default ~/qai/bin/python, face_landmark_detector.tflite)
 #   AUDIENCE=1   0 = do not start the audience view server (../audience/audience_server.py, port 8080),
@@ -82,6 +83,12 @@ case "$mode" in
     track)      ht=${HEADTRACK:-$HOME/headtrack}; py=${TRACK_PY:-$HOME/qai/bin/python}
                 [ -f "$ht/eye_sender.py" ] || { echo "error: $ht/eye_sender.py not found"; exit 1; }
                 [ -x "$py" ] || { echo "error: $py not found (python with ai-edge-litert; set TRACK_PY)"; exit 1; }
+                # Many UVC webcams (e.g. Logitech C270) halve their frame rate in dim light to expose longer
+                # (15 instead of 30 fps). Keep the full rate: a slightly darker image tracks better than a late one.
+                if [ -z "${TRACK_SRC:-}" ] && [ "${CAM_FULL_FPS:-1}" != 0 ] && command -v v4l2-ctl >/dev/null; then
+                    v4l2-ctl -d "/dev/video${CAMERA:-0}" -c exposure_dynamic_framerate=0 2>/dev/null \
+                        && echo "webcam /dev/video${CAMERA:-0}: dim-light frame-rate drop off (CAM_FULL_FPS=0 keeps it)"
+                fi
                 (cd "$ht" && exec "$py" eye_sender.py --backend litert --model "${TRACK_MODEL:-face_landmark_detector.tflite}" \
                     ${TRACK_SRC:---camera ${CAMERA:-0}} --quiet --scene-meta ../gs_window/audience/scene_meta.json) 2>&1 | sed -u 's/^/[track] /' &
                 trap 'pkill -f "[e]ye_sender.py" 2>/dev/null' EXIT
