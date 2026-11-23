@@ -133,6 +133,42 @@ class KalmanCV:
         self.x = self.P = None
 
 
+class OneEuro:
+    """One Euro filter (Casiez et al., CHI 2012) for the eye position, in mm.
+
+    An adaptive low-pass filter: while the head is still the cut-off frequency is min_cutoff (strong smoothing,
+    the picture holds steady); the faster the head moves, the higher the cut-off (min_cutoff + beta * speed),
+    so fast movements follow with little lag. It does not extrapolate, so measurement noise is never amplified
+    (the Kalman prediction does that when the head is still). Speed = length of the smoothed 3D velocity, so
+    all axes open up together; z (from the apparent face size) is noisier and gets its own, lower min_cutoff."""
+
+    def __init__(self, min_cutoff=(0.5, 0.5, 0.3), beta: float = 0.02, d_cutoff: float = 1.0):
+        self.min_cutoff = np.asarray(min_cutoff, dtype=float)   # Hz, per axis
+        self.beta = beta                                        # Hz per (mm/s)
+        self.d_cutoff = d_cutoff                                # Hz, smoothing of the speed estimate
+        self.x = self.dx = None
+
+    @staticmethod
+    def _alpha(cutoff, dt: float):
+        tau = 1.0 / (2.0 * np.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def update(self, z: np.ndarray, dt: float) -> np.ndarray:
+        z = np.asarray(z, dtype=float)
+        if self.x is None:
+            self.x, self.dx = z.copy(), np.zeros(3)
+            return self.x.copy()
+        dt = float(np.clip(dt, 1e-3, 0.2))
+        dz = (z - self.x) / dt
+        self.dx = self.dx + self._alpha(self.d_cutoff, dt) * (dz - self.dx)
+        cutoff = self.min_cutoff + self.beta * float(np.linalg.norm(self.dx))
+        self.x = self.x + self._alpha(cutoff, dt) * (z - self.x)
+        return self.x.copy()
+
+    def reset(self) -> None:
+        self.x = self.dx = None
+
+
 # ---------------------------------------------------------------- off-axis frustum
 
 @dataclass
