@@ -299,6 +299,55 @@ In the code this is `gsw::EyeSample`; every source implements `gsw::EyeSource::p
 * Alternative if JSON parsing cost or datagram size matters on the board: a packed little-endian
   struct `<4s H H d 3f B` (magic "GSWE", version, flags, t, eye, valid) on the same port.
 
+## Object move (touch drag)
+
+One object of the map (default: object 6, `rubik_pi_box_upright`) can be dragged along the desk by
+touching the screen. Built for the setup where a laptop with a touchscreen shows the board's HDMI
+picture through a USB capture dongle: `headtrack/touch_view.py` shows the picture full screen and sends
+the taps to the renderer.
+
+* Enable with `--touch` (or `interact.touch: true`); `run_demo.sh` does this unless `TOUCH=0`, bound to
+  all interfaces. Settings: `interact.*` in `device_profile.yaml`.
+* Message: UDP port 47802, one JSON object per datagram:
+  `{"touch": "down" | "move" | "up", "uv": [u, v]}` (u, v in [0, 1] of the picture, origin top-left)
+  or `{"touch": "reset"}`. Every datagram is used, in arrival order. `bad=` on the HUD counts rejects.
+* Picking: the tap becomes a ray from the current eye through that point of the screen (screen size
+  from the profile, so it must be the laptop's display size). If the ray hits the object's box (1..99 %
+  bounds of its Gaussians, grown by `interact.pick_margin_m`), the object is held and brightened.
+* Dragging ("option B"): the object moves by how far the finger moved, measured on a horizontal plane
+  (map up) at the height where the ray entered the box, both rays from the current eye. Moving the
+  head while holding the object does not move it. It stays inside the map's bounding box and behind
+  the screen plane; one message moves it at most 15 cm. Held with no message for
+  `interact.hold_timeout_s` (1 s) = released (`touch_view.py` re-sends while the finger is down).
+* Drawing: the object's Gaussians get a per-instance object id (attribute 8) and the vertex shader adds
+  the offset to their centres (a translation leaves the covariance unchanged), so the cost is one
+  compare per Gaussian. Known limits: the place the object stood shows a hole (the desk under it was
+  never seen); sides the capture never saw look thin; the order stays the offline back-to-front sort,
+  so a box dragged far can blend wrongly with objects it passes.
+* Offscreen checks: `--move-object DX DY DZ` draws the object moved (screen frame, metres).
+
+## Network picture (no display on the board)
+
+`--stream PORT` (`run_demo.sh` with `OUTPUT=stream`, port 47803) renders without any display (headless
+EGL context, FBO) and sends every frame to a viewer on another machine: `headtrack/touch_view.py
+--stream <board>` shows it full screen on a laptop, which is then the window, and sends touches back.
+No capture card is needed; the cost is delay.
+
+* Per frame: `glReadPixels` of the FBO (HUD included), then a worker thread compresses it to JPEG with
+  libturbojpeg (`libturbojpeg.so.0`, loaded with `dlopen`, so it is not a build dependency; Ubuntu
+  package `libturbojpeg`) and sends it over TCP (`TCP_NODELAY`).
+* Message: `"GSWF"`, u32 JPEG bytes, u16 width, u16 height, u32 frame number (little-endian), then the
+  JPEG. The board listens on `stream.bind:stream.port`; one viewer at a time, a new connection replaces
+  the old one. Only the newest frame is kept, so a slow link drops frames instead of building a queue.
+  Nothing is read back while no viewer is connected.
+* There is no vsync without a display, so the loop is paced to `stream.fps` (30). `stream.quality` = JPEG
+  quality (80). The HUD line `stream` shows the viewer, frames sent / dropped, size, encode and send time.
+* Measured on the Rubik Pi 3 (2026-11-23, Wi-Fi, 1280x720, q80, bench path): 29.3 fps at the laptop,
+  ~114 KB/frame (~27 Mbit/s), JPEG encode ~17.5 ms on the board, decode ~4 ms on the laptop, frame
+  gaps median 34 ms / p95 42 ms. Estimated added delay compared with HDMI: about 30-50 ms.
+* `screen.width_m` / `height_m` must be the laptop's display size, and the webcam sits on the laptop lid
+  (still plugged into the board).
+
 ## Instrumentation
 
 * Per frame: `frame_ms` (CPU wall time of the whole frame), `cpu_ms` (input + sort + GL submission),

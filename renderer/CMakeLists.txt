@@ -24,11 +24,16 @@ add_executable(gs_window_renderer
   src/png_writer.cpp
   src/splat_renderer.cpp
   src/eye_input.cpp
+  src/object_drag.cpp
+  src/frame_stream.cpp
   src/stats.cpp
   src/hud.cpp
 )
 target_include_directories(gs_window_renderer PRIVATE ${SDL2_INCLUDE_DIRS} ${GLES3_INCLUDE_DIR})
 target_link_libraries(gs_window_renderer PRIVATE ${SDL2_LIBRARIES} ${GLESV2_LIBRARY})
+# Network picture (src/frame_stream.cpp): worker thread; libturbojpeg is loaded with dlopen at run time.
+find_package(Threads REQUIRED)
+target_link_libraries(gs_window_renderer PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 # Optional board platform (raw EGL on a GBM device, headless or KMS scan-out): GSW_PLATFORM=egl at run time.
 find_library(EGL_LIBRARY NAMES EGL)
 find_library(GBM_LIBRARY NAMES gbm)

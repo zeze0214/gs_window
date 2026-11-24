@@ -145,6 +145,36 @@ SCENE=300k QUAD=full ./run_demo.sh   # other map size and splat size
 
 `track` mode needs the `.py` files from `headtrack/`, the face model and `calib.json` in `~/headtrack/` on the board. The screen size in `calib.json` has to match the real monitor and the map's `scene_meta.json`, and the webcam's focal length has to be calibrated (`headtrack/README.md`, section 6).
 
+### Moving the Rubik Pi box by touch (laptop screen + HDMI capture dongle)
+
+A laptop with a touchscreen can be the window: the board's HDMI goes into a USB capture dongle on the
+laptop, `headtrack/touch_view.py` shows that picture full screen, and every tap / drag goes back to the
+renderer, which drags the Rubik Pi box along the desk. The box moves only when the finger moves; moving
+the head while holding it does not move it. Details: `renderer/README.md`, "Object move".
+
+```bash
+./run_demo.sh track                                 # board (touch input is on unless TOUCH=0)
+```
+
+```powershell
+python touch_view.py --list                         # laptop: which capture number is the dongle
+python touch_view.py --capture 1                    # full screen; r = put the box back, q = quit
+```
+
+`renderer/device_profile.yaml` (`screen.width_m`, `height_m`) and `headtrack/calib.json` must hold the
+laptop's display size (15.6" 16:9 = 0.3454 x 0.1943 m), and the webcam sits on the laptop's top edge.
+
+Without a capture card the picture can go over the network instead (adds roughly 30-50 ms of delay;
+`renderer/README.md`, "Network picture"):
+
+```bash
+OUTPUT=stream CAMERA=2 ./run_demo.sh track            # board: no display needed, port 47803
+```
+
+```powershell
+python touch_view.py --stream 172.20.60.18          # laptop: picture from the board, touches back to it
+```
+
 ### Testing the link without a camera
 
 ```bash

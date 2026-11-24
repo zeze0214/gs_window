@@ -16,11 +16,14 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "eye_input.h"
+#include "frame_stream.h"
 #include "gl_util.h"
 #include "hud.h"
+#include "object_drag.h"
 #include "platform.h"
 #include "png_writer.h"
 #include "profile.h"
@@ -86,6 +89,24 @@ Interactive (mock eye input: arrows/WASD = x/y, Q/E or wheel = z, left-drag = x/
                           FBO with glFinish, prints a summary. For the real display path use
                           --fullscreen --trajectory bench --frames N --no-hud instead.
 
+Object move (drag an object of the map, e.g. the Rubik Pi box, by touching the screen)
+  --touch                 take touch events on UDP (interact.touch_bind:interact.touch_port, default
+                          127.0.0.1:47802) from headtrack/touch_view.py and drag object interact.object_id
+                          (default 6 = rubik_pi_box_upright); the object moves only when the finger moves
+  --move-object DX DY DZ  draw object interact.object_id moved by (DX, DY, DZ) m in the screen frame
+                          (offscreen checks; clamped like a drag)       (interact.offset)
+
+Scene scale (the whole map on a smaller screen)
+  --scene-scale K         show the map at K times its real size (render.scene_scale, default 1). K < 1 =
+                          a miniature, e.g. 0.65 on a 34.5 cm wide laptop for a map made for a 53 cm screen.
+                          Head tracking stays consistent; the allowed eye range shrinks by K in real metres.
+
+Network picture (no display on the board: the frames go to headtrack/touch_view.py --stream on a laptop)
+  --stream PORT           render without a display and send every frame as JPEG over TCP to the viewer
+                          that connects to stream.bind:PORT (default bind 0.0.0.0)   (stream.port)
+                          stream.quality = JPEG quality 1-100 (default 80), stream.fps = frame rate
+                          limit (default 30). Needs libturbojpeg.so.0 on the board.
+
 Stats
   --csv PATH              per-frame CSV                    (stats.csv)
   --stats-jsonl PATH      per-frame JSON lines, "-" = stdout (stats.jsonl)
@@ -144,13 +165,16 @@ bool knownKey(const std::string& k) {
         "pack.float_format", "pack.sh_degree_stored",
         "render.quad_extent_sigma", "render.opacity_aware_extent", "render.sh_degree", "render.cov_dilation_px2",
         "render.alpha_min", "render.alpha_max", "render.near_m", "render.far_m", "render.frustum_clamp_margin",
-        "render.sort", "render.color_clamp_max", "render.target_format", "render.render_resolution_px",
+        "render.sort", "render.color_clamp_max", "render.scene_scale", "render.target_format", "render.render_resolution_px",
         "display.fullscreen", "display.fullscreen_mode_switch", "display.vsync", "display.hud", "display.window_px",
         "eye.source", "eye.default", "eye.soft_stop_margin_m", "eye.timeout_s", "eye.min_z_m", "eye.udp_bind",
         "eye.udp_port",
         "mock.trajectory_period_s", "mock.trajectory_overshoot", "mock.bench_cycle_frames", "mock.key_speed_m_s",
         "mock.mouse_m_per_px", "mock.wheel_m_per_step",
         "stats.csv", "stats.jsonl", "stats.udp",
+        "interact.touch", "interact.touch_bind", "interact.touch_port", "interact.object_id", "interact.pick_margin_m",
+        "interact.highlight", "interact.hold_timeout_s", "interact.offset",
+        "stream.port", "stream.bind", "stream.quality", "stream.fps",
     };
     if (k.rfind("device.", 0) == 0) return true;   // free-form description of the device
     for (const char* key : kKeys)
@@ -208,6 +232,21 @@ bool parseArgs(int argc, char** argv, Options& o, std::string& err) {
         else if (a == "--csv") { if (!need(i, 1)) return false; set("stats.csv", argv[++i]); }
         else if (a == "--stats-jsonl") { if (!need(i, 1)) return false; set("stats.jsonl", argv[++i]); }
         else if (a == "--stats-udp") { if (!need(i, 1)) return false; set("stats.udp", argv[++i]); }
+        else if (a == "--touch") set("interact.touch", "true");
+        else if (a == "--scene-scale") { if (!need(i, 1)) return false; set("render.scene_scale", argv[++i]); }
+        else if (a == "--stream") { if (!need(i, 1)) return false; set("stream.port", argv[++i]); }
+        else if (a == "--move-object") {
+            if (!need(i, 3)) return false;
+            for (int k = 1; k <= 3; ++k) {
+                double v = 0;
+                if (!parseDouble(argv[i + k], v)) {
+                    err = std::string("--move-object: '") + argv[i + k] + "' is not a finite number";
+                    return false;
+                }
+            }
+            set("interact.offset", std::string("[") + argv[i + 1] + ", " + argv[i + 2] + ", " + argv[i + 3] + "]");
+            i += 3;
+        }
         else if (a == "--offscreen") o.offscreen = true;
         else if (a == "--out-alpha") o.out_alpha = true;
         else if (a == "--diag-float-target") o.diag_float = true;
@@ -501,6 +540,144 @@ int selfTest() {
         check(std::fabs(su.mean_gpu_ms - 2.5) < 1e-6, "summary never uses the GPU time of frame 0");
     }
 
+    // touch message
+    {
+        TouchEvent te;
+        check(parseTouchJson("{\"touch\": \"down\", \"uv\": [0.25, 0.75]}", te) && te.phase == TouchEvent::kDown &&
+                  te.uv[0] == 0.25f && te.uv[1] == 0.75f, "touch JSON down");
+        check(parseTouchJson("{\"t\":1,\"touch\":\"reset\"}", te) && te.phase == TouchEvent::kReset, "touch JSON reset without uv");
+        check(parseTouchJson("{\"uv\":[1,0],\"x\":{\"touch\":\"up\"},\"touch\":\"up\"}", te) && te.phase == TouchEvent::kUp,
+              "touch JSON: top-level keys only, any order");
+        check(!parseTouchJson("{\"touch\":\"move\"}", te), "touch JSON move needs uv");
+        check(!parseTouchJson("{\"touch\":\"tap\",\"uv\":[0,0]}", te), "touch JSON rejects unknown phases");
+        check(!parseTouchJson("{\"touch\":\"move\",\"uv\":[NaN,0]}", te), "touch JSON rejects NaN");
+        check(!parseTouchJson("{\"touch\":\"move\",\"uv\":[0.5,0.5,1]}", te), "touch JSON uv needs exactly two numbers");
+        check(!parseTouchJson("{\"touch\":\"move\",\"uv\":[9,0.5]}", te), "touch JSON rejects uv far outside the picture");
+        check(!parseTouchJson("{\"uv\":[0.5,0.5]}", te), "touch JSON needs touch");
+    }
+
+    // object drag ("option B": the object moves only when the finger moves)
+    {
+        Scene s;
+        const float mfs[16] = {1, 0, 0, 0.361f, 0, 0, -1, -0.03f, 0, 1, 0, 0.1495f, 0, 0, 0, 1};   // the 2026-11-13 map
+        std::copy(mfs, mfs + 16, s.map_from_screen);
+        // a 10 x 8 x 4 cm box (object 6) on the desk 18..22 cm behind the screen, and some other object
+        for (int i = 0; i < 11; ++i)
+            for (int j = 0; j < 9; ++j)
+                for (int k = 0; k < 5; ++k) {
+                    const float p[3] = {-0.05f + 0.01f * i, -0.10f + 0.01f * j, -0.22f + 0.01f * k};
+                    s.pos.insert(s.pos.end(), p, p + 3);
+                    s.obj.push_back(6);
+                    s.pos.insert(s.pos.end(), {p[0] + 0.3f, p[1], p[2] - 0.1f});
+                    s.obj.push_back(1);
+                }
+        s.count = s.obj.size();
+        s.flags = kFlagHasObjectIds;
+        s.bbox.valid = true;
+        const float blo[3] = {-0.5f, -0.12f, -0.6f}, bhi[3] = {0.5f, 0.2f, 0.f};
+        for (int i = 0; i < 3; ++i) {
+            s.bbox.lo[i] = blo[i];
+            s.bbox.hi[i] = bhi[i];
+        }
+        const float sw = 0.3f, sh = 0.2f;
+        auto project = [&](const float eye[3], const float q[3], float uv[2]) {   // scene point -> picture uv
+            const float f = eye[2] / (eye[2] - q[2]);
+            uv[0] = (eye[0] + (q[0] - eye[0]) * f) / sw + 0.5f;
+            uv[1] = 0.5f - (eye[1] + (q[1] - eye[1]) * f) / sh;
+        };
+        auto ev = [](TouchEvent::Phase ph, const float uv[2]) {
+            TouchEvent e;
+            e.phase = ph;
+            if (uv) {
+                e.uv[0] = uv[0];
+                e.uv[1] = uv[1];
+            }
+            return e;
+        };
+        auto near3 = [](const float* a, float x, float y, float z, float tol) {
+            return std::fabs(a[0] - x) < tol && std::fabs(a[1] - y) < tol && std::fabs(a[2] - z) < tol;
+        };
+        ObjectDrag d;
+        ObjectDragConfig dc;
+        check(d.init(s, dc, err) && d.ready(), "drag: init finds object 6");
+        check(std::fabs(d.restBounds().lo[0] + 0.05f) < 0.011f && std::fabs(d.restBounds().hi[2] + 0.18f) < 0.011f,
+              "drag: object bounds");
+        ObjectDragConfig bad = dc;
+        bad.object_id = 9;
+        ObjectDrag d9;
+        check(!d9.init(s, bad, err), "drag: unknown object id is an error");
+
+        float eye[3] = {0.f, 0.05f, 0.5f};
+        const float far_uv[2] = {0.05f, 0.05f};
+        d.handle(ev(TouchEvent::kDown, far_uv), eye, sw, sh, 0.0);
+        check(!d.held(), "drag: a tap away from the object picks nothing");
+
+        const float c[3] = {0.f, -0.06f, -0.2f};
+        float uv0[2];
+        project(eye, c, uv0);
+        d.handle(ev(TouchEvent::kDown, uv0), eye, sw, sh, 0.1);
+        check(d.held(), "drag: a tap on the object picks it up");
+        // The drag plane is at the height where the ray entered the grown box.
+        float dir0[3], t = 0;
+        ObjectDrag::touchRay(eye, uv0, sw, sh, dir0);
+        Box3 grown = d.restBounds();
+        ObjectDrag::rayBox(eye, dir0, grown, dc.pick_margin_m, t);
+        const float grab[3] = {eye[0] + t * dir0[0], eye[1] + t * dir0[1], eye[2] + t * dir0[2]};
+        const float target[3] = {grab[0] + 0.05f, grab[1], grab[2] - 0.03f};
+        float uv1[2];
+        project(eye, target, uv1);
+        d.handle(ev(TouchEvent::kMove, uv1), eye, sw, sh, 0.2);
+        check(near3(d.offset(), 0.05f, 0.f, -0.03f, 1e-4f), "drag: the object follows the finger on the desk plane");
+
+        // Head moves, finger stays: nothing moves (neither between events nor with a repeated event).
+        const float before[3] = {d.offset()[0], d.offset()[1], d.offset()[2]};
+        eye[0] = 0.12f;
+        eye[1] = 0.1f;
+        eye[2] = 0.42f;
+        d.handle(ev(TouchEvent::kMove, uv1), eye, sw, sh, 0.3);
+        check(near3(d.offset(), before[0], before[1], before[2], 1e-6f), "drag: moving the head does not move the object");
+        // ... and a finger move after the head moved is measured with the NEW eye on the same desk plane.
+        const float uv2[2] = {uv1[0] - 0.05f, uv1[1] + 0.02f};
+        auto deskHit = [&](const float uv[2], float out[3]) {   // independent: ray from eye hits y = grab[1]
+            float dir[3];
+            ObjectDrag::touchRay(eye, uv, sw, sh, dir);
+            const float tt = (grab[1] - eye[1]) / dir[1];
+            for (int i = 0; i < 3; ++i) out[i] = eye[i] + tt * dir[i];
+        };
+        float h1[3], h2[3];
+        deskHit(uv1, h1);
+        deskHit(uv2, h2);
+        d.handle(ev(TouchEvent::kMove, uv2), eye, sw, sh, 0.4);
+        check(near3(d.offset(), before[0] + h2[0] - h1[0], 0.f, before[2] + h2[2] - h1[2], 1e-4f) && h2[0] < h1[0],
+              "drag: after a head move, finger moves are measured from the new eye");
+
+        d.handle(ev(TouchEvent::kUp, nullptr), eye, sw, sh, 0.5);
+        const float rel[3] = {d.offset()[0], d.offset()[1], d.offset()[2]};
+        d.handle(ev(TouchEvent::kMove, uv0), eye, sw, sh, 0.6);
+        check(!d.held() && near3(d.offset(), rel[0], rel[1], rel[2], 1e-6f), "drag: after up, moves do nothing");
+
+        // Lost "up": the hold times out.
+        float uvh[2];
+        const float ch[3] = {c[0] + rel[0], c[1], c[2] + rel[2]};
+        project(eye, ch, uvh);
+        d.handle(ev(TouchEvent::kDown, uvh), eye, sw, sh, 1.0);
+        check(d.held(), "drag: the moved object is picked at its new place");
+        d.update(1.5);
+        check(d.held(), "drag: still held within the timeout");
+        d.update(2.5);
+        check(!d.held(), "drag: released after hold_timeout_s without events");
+
+        // Limits: never in front of the glass, never outside the map's box.
+        const float toward_viewer[3] = {0.f, 0.f, 1.f};
+        d.setOffset(toward_viewer);
+        check(c[2] + d.offset()[2] <= -0.02f - dc.glass_gap_m + 1e-4f, "drag: the object stays behind the screen");
+        const float sideways[3] = {5.f, 0.f, 0.f};
+        d.setOffset(sideways);
+        check(c[0] + d.offset()[0] <= 0.5f - 0.05f + 1e-4f, "drag: the object stays inside the map");
+        d.handle(ev(TouchEvent::kReset, nullptr), eye, sw, sh, 3.0);
+        check(near3(d.offset(), 0, 0, 0, 1e-9f) && !d.held(), "drag: reset puts the object back");
+    }
+
     printf("selftest: %s (%d failure%s)\n", fails ? "FAILED" : "ok", fails, fails == 1 ? "" : "s");
     return fails ? 1 : 0;
 }
@@ -629,6 +806,32 @@ int main(int argc, char** argv) {
         if (res_h <= 0) res_h = 64;
     }
 
+    // Scene scale k: the map is shown k times its real size (k < 1 = a miniature, so a screen smaller than the
+    // one the map was made for still shows the whole scene). Scaling the scene by k about the screen centre is
+    // the same as keeping the scene and scaling the screen and the viewer's eye by 1/k, so from here on the
+    // screen size is in map units and every measured eye position (tracker, --eye) is divided by k.
+    const double scene_scale = prof.num("render.scene_scale", 1.0);
+    if (!(scene_scale >= 0.05 && scene_scale <= 20.0)) {
+        fprintf(stderr, "error: render.scene_scale must be in [0.05, 20]\n");
+        return 2;
+    }
+    const float inv_scale = static_cast<float>(1.0 / scene_scale);
+    if (scene_scale != 1.0 && !opt.print_gl) {
+        screen_w_m *= inv_scale;
+        screen_h_m *= inv_scale;
+        fprintf(stderr, "scene scale %.3f: the map is shown at %.0f %% of its real size (screen %.4f x %.4f m in map units)\n",
+                scene_scale, scene_scale * 100.0, screen_w_m, screen_h_m);
+        const Box3& v = scene.eye_volume_max;
+        if (v.valid)
+            fprintf(stderr, "scene scale %.3f: eye_volume_max allows the viewer's eye at x %.2f..%.2f, y %.2f..%.2f, "
+                            "z %.2f..%.2f m from the real screen\n", scene_scale, v.lo[0] * scene_scale,
+                    v.hi[0] * scene_scale, v.lo[1] * scene_scale, v.hi[1] * scene_scale, v.lo[2] * scene_scale,
+                    v.hi[2] * scene_scale);
+    }
+    auto toMapEye = [&](float e[3]) {
+        for (int i = 0; i < 3; ++i) e[i] *= inv_scale;
+    };
+
     SortMode sort_mode = SortMode::kFixed;
     if (!parseSort(prof.str("render.sort", "fixed"), sort_mode)) {
         fprintf(stderr, "error: render.sort must be fixed, z or dist\n");
@@ -661,7 +864,10 @@ int main(int argc, char** argv) {
 
     const bool bench = opt.bench > 0;
     const bool offscreen = opt.offscreen || !opt.batch.empty();
-    const bool hidden = offscreen || bench || opt.hidden || opt.print_gl;
+    // Network picture: no display is used at all (headless context, frames read back from the FBO).
+    const int stream_port = static_cast<int>(prof.num("stream.port", 0));
+    const bool stream_on = stream_port > 0 && !offscreen && !bench && !opt.print_gl;
+    const bool hidden = offscreen || bench || opt.hidden || opt.print_gl || stream_on;
 
     int win_w = res_w, win_h = res_h;
     {
@@ -791,6 +997,49 @@ int main(int argc, char** argv) {
         renderer.draw(rp);
     };
 
+    // ------------------------------------------------------------ object move (touch drag)
+    ObjectDrag drag;
+    const bool touch_on = prof.boolean("interact.touch", false);
+    std::vector<double> fixed_offset;
+    const bool have_offset = listN("interact.offset", 3, fixed_offset);
+    if (prof.has("interact.offset") && !have_offset) return 2;
+    if (touch_on || have_offset) {
+        ObjectDragConfig dc;
+        dc.object_id = static_cast<int>(prof.num("interact.object_id", dc.object_id));
+        dc.pick_margin_m = static_cast<float>(prof.num("interact.pick_margin_m", dc.pick_margin_m));
+        dc.highlight = static_cast<float>(prof.num("interact.highlight", dc.highlight));
+        dc.hold_timeout_s = static_cast<float>(prof.num("interact.hold_timeout_s", dc.hold_timeout_s));
+        if (configBad()) return 2;
+        if (!drag.init(scene, dc, err)) {
+            fprintf(stderr, "error: object move: %s\n", err.c_str());
+            return 2;
+        }
+        if (have_offset) {
+            const float o[3] = {static_cast<float>(fixed_offset[0]), static_cast<float>(fixed_offset[1]),
+                                static_cast<float>(fixed_offset[2])};
+            drag.setOffset(o);
+        }
+        const Box3& b = drag.restBounds();
+        fprintf(stderr, "object move: object %d, box (%.3f %.3f %.3f)..(%.3f %.3f %.3f) m (screen frame)%s\n", drag.objectId(),
+                b.lo[0], b.lo[1], b.lo[2], b.hi[0], b.hi[1], b.hi[2],
+                have_offset ? fmt(", offset (%.3f %.3f %.3f) m", drag.offset()[0], drag.offset()[1], drag.offset()[2]).c_str() : "");
+    }
+    // The shader takes the newest offset every frame. The draw order (the moved object merged in at its
+    // new depth) is rebuilt only when its depth changed by > 2 mm while held, and exactly on release.
+    float sorted_offset[3] = {0, 0, 0};
+    auto applyDrag = [&]() {
+        if (!drag.ready()) return;
+        const float* o = drag.offset();
+        rp.move_obj = drag.objectId();
+        for (int i = 0; i < 3; ++i) rp.move_offset[i] = o[i];
+        rp.move_highlight = drag.highlight();
+        if (!drag.held() || std::fabs(o[2] - sorted_offset[2]) > 0.002f) {
+            for (int i = 0; i < 3; ++i) sorted_offset[i] = o[i];
+            renderer.setMovedObject(drag.objectId(), sorted_offset);
+        }
+    };
+    applyDrag();
+
     // ------------------------------------------------------------ offscreen
     if (configBad()) return 2;
     if (offscreen) {
@@ -850,12 +1099,14 @@ int main(int argc, char** argv) {
         }
         std::vector<uint8_t> pixels;
         for (const Job& j : jobs) {
-            if (scene.eye_volume_max.valid && !scene.eye_volume_max.contains(j.eye))
+            float e[3] = {j.eye[0], j.eye[1], j.eye[2]};   // measured eye -> map units (render.scene_scale)
+            toMapEye(e);
+            if (scene.eye_volume_max.valid && !scene.eye_volume_max.contains(e))
                 fprintf(stderr, "note: eye (%.3f, %.3f, %.3f) is outside eye_volume_max (offscreen mode does not clamp)\n",
-                        j.eye[0], j.eye[1], j.eye[2]);
-            const double sort_ms = renderer.sortForEye(sort_mode, j.eye);
+                        e[0], e[1], e[2]);
+            const double sort_ms = renderer.sortForEye(sort_mode, e);
             const double t0 = nowSeconds();
-            renderScene(j.eye);
+            renderScene(e);
             glFinish();
             const double render_ms = (nowSeconds() - t0) * 1e3;
             if (!target.readRgba8(pixels) || !writePng(j.out, pixels.data(), rw, rh, 4, opt.out_alpha)) {
@@ -889,7 +1140,7 @@ int main(int argc, char** argv) {
         }
     }
     if (opt.have_eye)
-        for (int i = 0; i < 3; ++i) sc.default_eye[i] = opt.eye[i];
+        for (int i = 0; i < 3; ++i) sc.default_eye[i] = opt.eye[i] * inv_scale;
     // The start / fallback eye goes through the same limits as every sample (principle 10).
     EyeSafety safety(sc);
     if (!opt.eye_safety) {
@@ -948,6 +1199,40 @@ int main(int argc, char** argv) {
     } else {
         fprintf(stderr, "error: eye.source must be mock or udp\n");
         return 2;
+    }
+
+    std::unique_ptr<TouchSource> touch;
+    std::vector<TouchEvent> touch_events;
+    if (touch_on) {
+        touch = createUdpTouchSource(prof.str("interact.touch_bind", "127.0.0.1"),
+                                     static_cast<int>(prof.num("interact.touch_port", 47802)), err);
+        if (!touch) {
+            fprintf(stderr, "error: touch input: %s\n", err.c_str());
+            return 3;
+        }
+        fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), drag.status().c_str());
+    }
+
+    std::unique_ptr<FrameStreamer> streamer;
+    std::vector<uint8_t> stream_buf;
+    double stream_period = 0;
+    if (stream_on) {
+        const double fps = prof.num("stream.fps", 30.0);
+        const int quality = static_cast<int>(prof.num("stream.quality", 80));
+        const std::string bind = prof.str("stream.bind", "0.0.0.0");
+        if (!(fps > 0 && fps <= 240)) {
+            fprintf(stderr, "error: stream.fps must be in (0, 240]\n");
+            return 2;
+        }
+        streamer = std::make_unique<FrameStreamer>();
+        if (!streamer->start(bind, stream_port, quality, err)) {
+            fprintf(stderr, "error: %s\n", err.c_str());
+            return 3;
+        }
+        stream_period = 1.0 / fps;
+        fprintf(stderr, "stream: %dx%d JPEG q%d, up to %.0f fps, waiting for a viewer on %s:%d "
+                        "(laptop: python touch_view.py --stream <this board>)\n",
+                rw, rh, quality, fps, bind.c_str(), stream_port);
     }
 
     StatsRecorder recorder;
@@ -1025,7 +1310,16 @@ int main(int argc, char** argv) {
         source->handleInput(input, dt);
         EyeSample sample;
         const bool got = source->poll(t0 - t_start, sample);
+        if (got && src_name != "mock") toMapEye(sample.eye);   // tracker eyes are real metres (render.scene_scale)
         const EyeState& es = safety.update(got ? &sample : nullptr, t0 - t_start);
+
+        if (touch) {   // touches are turned into rays from the eye this frame is drawn with
+            touch_events.clear();
+            touch->poll(touch_events);
+            for (const TouchEvent& te : touch_events) drag.handle(te, es.eye, screen_w_m, screen_h_m, t0 - t_start);
+            drag.update(t0 - t_start);
+            applyDrag();
+        }
 
         const double sort_ms = renderer.sortForEye(sort_mode, es.eye);
 
@@ -1034,8 +1328,9 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 3; ++i) last_eye[i] = es.eye[i];
         if (hud_on) {
             std::vector<std::string> lines;
-            lines.push_back(fmt("gs_window C1  %u Gaussians  %dx%d  sort=%s  extent=%.2f  SH%d", renderer.count(), rw, rh,
-                                sortName(sort_mode), rp.extent_sigma, rp.sh_degree));
+            lines.push_back(fmt("gs_window C1  %u Gaussians  %dx%d  sort=%s  extent=%.2f  SH%d%s", renderer.count(), rw, rh,
+                                sortName(sort_mode), rp.extent_sigma, rp.sh_degree,
+                                scene_scale != 1.0 ? fmt("  scale %.2f", scene_scale).c_str() : ""));
             lines.push_back(hud_gpu_ms >= 0
                                 ? fmt("fps %6.1f  frame %6.2f ms  cpu %5.2f ms  gpu %5.2f ms", hud_fps, hud_frame_ms, hud_cpu_ms, hud_gpu_ms)
                                 : fmt("fps %6.1f  frame %6.2f ms  cpu %5.2f ms  gpu n/a", hud_fps, hud_frame_ms, hud_cpu_ms));
@@ -1044,6 +1339,8 @@ int main(int argc, char** argv) {
             lines.push_back(fmt("input %s%s%s", es.tracking ? "TRACKING" : fmt("HOLD (no valid sample for %.1f s)", es.sample_age_s > 99 ? 99.0 : es.sample_age_s).c_str(),
                                 es.limited ? "  LIMIT (eye_volume_max soft stop)" : "",
                                 safety.clampActive() ? "" : "  !! EYE LIMIT OFF (no eye_volume_max) !!"));
+            if (touch) lines.push_back("touch " + touch->status() + "  " + drag.status());
+            if (streamer) lines.push_back("stream " + streamer->status());
             if (!hidden && (rw != draw_w || rh != draw_h)) lines.push_back(fmt("render %dx%d scaled to display %dx%d", rw, rh, draw_w, draw_h));
             hud.draw(lines, rw, rh, hud_scale);
         }
@@ -1055,8 +1352,15 @@ int main(int argc, char** argv) {
         }
         gpu.end();
         const double t1 = nowSeconds();
+        if (streamer && streamer->connected()) {   // read back (waits for the GPU) and hand over to the encoder
+            if (target.readRgba8(stream_buf)) streamer->submit(stream_buf, rw, rh);
+        }
         if (hidden) glFinish();   // no swap on a hidden window: wait for the GPU so the timing is meaningful
         else platform->swap();
+        if (stream_period > 0) {   // no vsync without a display: pace the loop to stream.fps
+            const double wait = t0 + stream_period - nowSeconds();
+            if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+        }
         const double t2 = nowSeconds();
 
         FrameStats fs;
@@ -1102,6 +1406,8 @@ int main(int argc, char** argv) {
         while (gpu.poll(gf, gms)) recorder.resolveGpu(gf, gms);
     }
     recorder.flush(true);
+    if (touch) fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), drag.status().c_str());
+    if (streamer) fprintf(stderr, "stream: %s\n", streamer->status().c_str());
 
     if (!opt.screenshot.empty()) {
         std::vector<uint8_t> pixels;

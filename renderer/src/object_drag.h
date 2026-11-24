@@ -1,0 +1,77 @@
+// Touch drag of one scene object (for example the Rubik Pi box, object 6 of the 2026-11-13 map).
+//
+// A touch is a point on the screen. The ray from the eye through that point is tested against the
+// object's box: a "down" on the object picks it up. While it is held, the object moves by how far the
+// FINGER moved, measured on a horizontal plane at the height where the ray first touched the object:
+//   offset += hit(eye, new finger point) - hit(eye, previous finger point)
+// Both rays use the CURRENT eye, so moving the head without moving the finger changes nothing: the
+// object stays where it is on the desk, like a real object, and is seen from the new eye position
+// ("option B"; it may drift out from under the fingertip when the head moves a lot).
+//
+// Everything is in the screen frame (origin = screen centre, +x right, +y up, +z towards the viewer,
+// metres). The map's "up" (+z of the map frame) comes from the scene's map_from_screen.
+// The renderer only draws the result: SplatRenderer translates the object's Gaussians by offset().
+#pragma once
+#include <string>
+
+#include "eye_input.h"
+#include "scene.h"
+
+namespace gsw {
+
+struct ObjectDragConfig {
+    int object_id = 6;             // scene_meta.json "objects" id (6 = rubik_pi_box_upright)
+    float pick_margin_m = 0.02f;   // the box is grown by this much for picking (fingertips are wide)
+    float highlight = 0.12f;       // brightening of the object while it is held (0 = none)
+    float hold_timeout_s = 1.0f;   // held and no touch event for this long -> released (lost "up")
+    float max_reach_m = 2.0f;      // desk hits farther than this from the eye are ignored (grazing rays)
+    float max_step_m = 0.15f;      // largest move of one event (a glitch cannot throw the object away)
+    float glass_gap_m = 0.01f;     // the object always stays at least this far behind the screen plane
+};
+
+class ObjectDrag {
+public:
+    // Finds the object's Gaussians (robust 1..99 % bounds) and the movement limits (scene bounding box,
+    // behind the screen). Returns false with err if the scene has no Gaussian with that id.
+    bool init(const Scene& scene, const ObjectDragConfig& cfg, std::string& err);
+
+    // One touch event. eye = the eye position the current frame is drawn with; screen size in metres.
+    void handle(const TouchEvent& e, const float eye[3], float screen_w_m, float screen_h_m, double now);
+    // Releases the object if no event came for hold_timeout_s (call once per frame).
+    void update(double now);
+
+    // Direct placement (offscreen tests, --move-object): the offset is clamped like a drag.
+    void setOffset(const float off[3]);
+
+    bool ready() const { return ready_; }
+    bool held() const { return held_; }
+    int objectId() const { return cfg_.object_id; }
+    const float* offset() const { return offset_; }
+    float highlight() const { return held_ ? cfg_.highlight : 0.f; }
+    const Box3& restBounds() const { return rest_; }
+    std::string status() const;
+
+    // Geometry helpers (public for the self test).
+    // Ray from the eye through the screen point of picture coordinates uv (origin top-left, v down).
+    static void touchRay(const float eye[3], const float uv[2], float screen_w_m, float screen_h_m, float dir[3]);
+    // Entry parameter t >= 0 of the ray origin + t * dir into the box grown by margin; false if missed.
+    static bool rayBox(const float origin[3], const float dir[3], const Box3& box, float margin, float& t);
+
+private:
+    bool planeHit(const float eye[3], const float dir[3], float out[3]) const;
+    void clampOffset(float off[3]) const;
+
+    ObjectDragConfig cfg_;
+    bool ready_ = false, held_ = false;
+    Box3 rest_;                      // object bounds where it was captured (screen frame)
+    float centre_[3] = {0, 0, 0};    // centre of rest_
+    float up_[3] = {0, 1, 0};        // map "up" in the screen frame
+    float lo_[3] = {0, 0, 0}, hi_[3] = {0, 0, 0};   // allowed range of the moved centre
+    float offset_[3] = {0, 0, 0};
+    float grab_h_ = 0;               // height (along up_) of the drag plane
+    float last_uv_[2] = {0, 0};
+    double last_event_t_ = 0;
+    unsigned long picks_ = 0, misses_ = 0;
+};
+
+}  // namespace gsw

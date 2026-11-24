@@ -407,7 +407,147 @@ bool parseEyeJson(const char* text, EyeSample& out) {
     return true;
 }
 
+bool parseTouchJson(const char* text, TouchEvent& out) {
+    const char* p = text;
+    skipWs(p);
+    if (*p != '{') return false;
+    ++p;
+    std::string phase;
+    bool have_phase = false, have_uv = false;
+    float uv[2] = {0, 0};
+    skipWs(p);
+    if (*p == '}') {
+        ++p;
+    } else {
+        for (;;) {   // top-level members only
+            skipWs(p);
+            std::string key;
+            if (!parseString(p, &key)) return false;
+            skipWs(p);
+            if (*p != ':') return false;
+            ++p;
+            skipWs(p);
+            if (key == "touch") {
+                phase.clear();
+                if (!parseString(p, &phase)) return false;
+                have_phase = true;
+            } else if (key == "uv") {
+                // "[u, v]" with exactly two numbers; other shapes are skipped (-> no usable uv).
+                const char* q = p;
+                bool ok = (*q == '[');
+                if (ok) ++q;
+                for (int i = 0; ok && i < 2; ++i) {
+                    skipWs(q);
+                    double v;
+                    ok = parseNumber(q, v);
+                    uv[i] = static_cast<float>(v);
+                    skipWs(q);
+                    ok = ok && *q == (i == 0 ? ',' : ']');
+                    if (ok) ++q;
+                }
+                if (ok) {
+                    p = q;
+                    have_uv = true;
+                } else if (!skipValue(p)) {
+                    return false;
+                }
+            } else if (!skipValue(p)) {
+                return false;
+            }
+            skipWs(p);
+            if (*p == ',') {
+                ++p;
+                continue;
+            }
+            if (*p == '}') {
+                ++p;
+                break;
+            }
+            return false;
+        }
+    }
+    skipWs(p);
+    if (*p || !have_phase) return false;
+    TouchEvent e;
+    if (phase == "down") e.phase = TouchEvent::kDown;
+    else if (phase == "move") e.phase = TouchEvent::kMove;
+    else if (phase == "up") e.phase = TouchEvent::kUp;
+    else if (phase == "reset") e.phase = TouchEvent::kReset;
+    else return false;
+    if (e.phase != TouchEvent::kReset) {
+        // uv must be finite; slightly outside [0, 1] is allowed (finger on the bezel), far outside is not.
+        if (!have_uv || !std::isfinite(uv[0]) || !std::isfinite(uv[1]) || std::fabs(uv[0] - 0.5f) > 1.f ||
+            std::fabs(uv[1] - 0.5f) > 1.f)
+            return false;
+        e.uv[0] = uv[0];
+        e.uv[1] = uv[1];
+    }
+    out = e;
+    return true;
+}
+
 namespace {
+
+// Non-blocking UDP socket bound to bind_addr:port (shared by the eye and the touch receivers).
+int openUdpSocket(const std::string& bind_addr, int port, std::string& err) {
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        err = std::string("socket: ") + std::strerror(errno);
+        return -1;
+    }
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(static_cast<uint16_t>(port));
+    if (inet_pton(AF_INET, bind_addr.c_str(), &a.sin_addr) != 1) {
+        err = "bad bind address " + bind_addr;
+        close(fd);
+        return -1;
+    }
+    if (bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
+        err = "bind " + bind_addr + ":" + std::to_string(port) + ": " + std::strerror(errno);
+        close(fd);
+        return -1;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    return fd;
+}
+
+class UdpTouchSource final : public TouchSource {
+public:
+    ~UdpTouchSource() override {
+        if (fd_ >= 0) close(fd_);
+    }
+    bool open(const std::string& bind_addr, int port, std::string& err) {
+        fd_ = openUdpSocket(bind_addr, port, err);
+        label_ = "udp " + bind_addr + ":" + std::to_string(port);
+        return fd_ >= 0;
+    }
+    void poll(std::vector<TouchEvent>& out) override {
+        char buf[1024];
+        for (;;) {   // every datagram, in arrival order
+            const ssize_t n = recv(fd_, buf, sizeof(buf) - 1, 0);
+            if (n <= 0) break;
+            buf[n] = 0;
+            TouchEvent e;
+            if (parseTouchJson(buf, e)) {
+                out.push_back(e);
+                ++received_;
+            } else {
+                ++bad_;
+            }
+        }
+    }
+    std::string status() const override {
+        return label_ + " rx=" + std::to_string(received_) + " bad=" + std::to_string(bad_);
+    }
+
+private:
+    int fd_ = -1;
+    std::string label_;
+    uint64_t received_ = 0, bad_ = 0;
+};
 
 class UdpEyeSource final : public EyeSource {
 public:
@@ -415,25 +555,8 @@ public:
         if (fd_ >= 0) close(fd_);
     }
     bool open(const std::string& bind_addr, int port, std::string& err) {
-        fd_ = socket(AF_INET, SOCK_DGRAM, 0);
-        if (fd_ < 0) {
-            err = std::string("socket: ") + std::strerror(errno);
-            return false;
-        }
-        int one = 1;
-        setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        sockaddr_in a{};
-        a.sin_family = AF_INET;
-        a.sin_port = htons(static_cast<uint16_t>(port));
-        if (inet_pton(AF_INET, bind_addr.c_str(), &a.sin_addr) != 1) {
-            err = "bad bind address " + bind_addr;
-            return false;
-        }
-        if (bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
-            err = "bind " + bind_addr + ":" + std::to_string(port) + ": " + std::strerror(errno);
-            return false;
-        }
-        fcntl(fd_, F_SETFL, fcntl(fd_, F_GETFL, 0) | O_NONBLOCK);
+        fd_ = openUdpSocket(bind_addr, port, err);
+        if (fd_ < 0) return false;
         label_ = "udp " + bind_addr + ":" + std::to_string(port);
         return true;
     }
@@ -470,6 +593,12 @@ private:
 
 std::unique_ptr<EyeSource> createUdpEyeSource(const std::string& bind_addr, int port, std::string& err) {
     auto s = std::make_unique<UdpEyeSource>();
+    if (!s->open(bind_addr, port, err)) return nullptr;
+    return s;
+}
+
+std::unique_ptr<TouchSource> createUdpTouchSource(const std::string& bind_addr, int port, std::string& err) {
+    auto s = std::make_unique<UdpTouchSource>();
     if (!s->open(bind_addr, port, err)) return nullptr;
     return s;
 }

@@ -42,6 +42,8 @@ render:
   far_m: 100.0
   frustum_clamp_margin: 0.3    # principle 6: clamp limit = real frustum edge + margin * half-extent
   sort: fixed                  # fixed (offline order, default) | z | dist (per-frame CPU sort, test only)
+  scene_scale: 1.0             # show the map at this fraction of its real size (< 1 = miniature: the whole map fits
+                               # a smaller screen, e.g. 0.65 on a 34.5 cm laptop for a map made for 53 cm)
   color_clamp_max: null        # null = no upper clamp of the SH colour (gsplat convention); 1.0 = clamp to [0, 1]
   target_format: rgba8         # rgba8 (default, direct to the window when sizes match) | rgb10_a2 (10-bit FBO, experimental)
   render_resolution_px: null   # null = screen.resolution_px in fullscreen / offscreen, window size when windowed;
@@ -66,6 +68,26 @@ eye:
   min_z_m: 0.05                # hard floor for eye z (the projection needs z > 0), used even without an eye volume
   udp_bind: "127.0.0.1"        # proposal
   udp_port: 47800              # proposal
+
+# Object move: drag one object of the map by touching the screen (headtrack/touch_view.py sends the taps).
+# The object moves only when the finger moves; moving the head while holding it changes nothing.
+interact:
+  touch: false                 # true / --touch: take touch events on touch_bind:touch_port
+  touch_bind: "127.0.0.1"      # run_demo.sh uses 0.0.0.0 (the laptop sends over Wi-Fi)
+  touch_port: 47802
+  object_id: 6                 # scene_meta.json "objects": 6 = rubik_pi_box_upright (2026-11-13 map)
+  pick_margin_m: 0.02          # the object's box is grown by this much for picking
+  highlight: 0.12              # brightening while held (0 = none)
+  hold_timeout_s: 1.0          # held and no touch message for this long -> released
+  offset: null                 # [dx, dy, dz] m, screen frame: draw the object moved (tests; --move-object)
+
+# Network picture: no display on the board, the frames go as JPEG over TCP to headtrack/touch_view.py
+# --stream on a laptop, whose screen is then the window (screen.* must be the laptop's display size).
+stream:
+  port: 0                      # 0 = off (display output); run_demo.sh OUTPUT=stream / --stream uses 47803
+  bind: "0.0.0.0"
+  quality: 80                  # JPEG quality 1-100
+  fps: 30                      # frame-rate limit (there is no vsync without a display)
 
 mock:
   trajectory_period_s: 6.0     # one full cycle of a scripted trajectory

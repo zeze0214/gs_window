@@ -8,6 +8,7 @@
 #pragma once
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "platform.h"
 #include "scene.h"
@@ -143,5 +144,28 @@ private:
 // Returns false for anything else (the datagram is counted as bad and ignored).
 bool parseEyeJson(const char* text, EyeSample& out);
 std::unique_ptr<EyeSource> createUdpEyeSource(const std::string& bind_addr, int port, std::string& err);
+
+// ---------------------------------------------------------------- touch input (object drag)
+// One UDP datagram per touch event, UTF-8 JSON, sent by headtrack/touch_view.py on the laptop that
+// shows the renderer's picture (HDMI capture) and takes the taps:
+//   {"touch": "down" | "move" | "up", "uv": [u, v]}     u, v in [0, 1] of the shown picture,
+//                                                        origin top-left, u right, v down
+//   {"touch": "reset"}                                   put the object back where it was captured
+// Unknown keys are skipped (as for the eye message). "uv" is required for down / move / up.
+// Unlike the eye input, EVERY datagram is used, in arrival order (down / move / up is a sequence).
+struct TouchEvent {
+    enum Phase { kDown, kMove, kUp, kReset } phase = kMove;
+    float uv[2] = {0, 0};
+};
+bool parseTouchJson(const char* text, TouchEvent& out);
+
+class TouchSource {
+public:
+    virtual ~TouchSource() = default;
+    // Appends the events that arrived since the last call, oldest first.
+    virtual void poll(std::vector<TouchEvent>& out) = 0;
+    virtual std::string status() const = 0;
+};
+std::unique_ptr<TouchSource> createUdpTouchSource(const std::string& bind_addr, int port, std::string& err);
 
 }  // namespace gsw

@@ -9,7 +9,7 @@
 
 namespace gsw {
 namespace {
-constexpr int kInstFloats = 13;   // pos3, cov_a3, cov_b3, sh0 rgb + opacity
+constexpr int kInstFloats = 14;   // pos3, cov_a3, cov_b3, sh0 rgb + opacity, object id
 constexpr int kSh1Floats = 9;
 }  // namespace
 
@@ -37,6 +37,9 @@ bool SplatRenderer::init(const Scene& scene, const std::string& shader_dir, int 
     u_map_from_screen_ = glGetUniformLocation(program_, "u_map_from_screen");
     u_alpha_limits_ = glGetUniformLocation(program_, "u_alpha_limits");
     u_color_max_ = glGetUniformLocation(program_, "u_color_max");
+    u_move_obj_ = glGetUniformLocation(program_, "u_move_obj");
+    u_move_offset_ = glGetUniformLocation(program_, "u_move_offset");
+    u_move_highlight_ = glGetUniformLocation(program_, "u_move_highlight");
 
     // Interleave the per-Gaussian attributes (file order = back to front).
     base_.resize(static_cast<size_t>(count_) * kInstFloats);
@@ -46,6 +49,7 @@ bool SplatRenderer::init(const Scene& scene, const std::string& shader_dir, int 
         std::memcpy(d + 3, &scene.cov[6 * static_cast<size_t>(i)], 6 * sizeof(float));
         std::memcpy(d + 9, &scene.sh0[3 * static_cast<size_t>(i)], 3 * sizeof(float));
         d[12] = scene.opacity[i];
+        d[13] = scene.obj.empty() ? 0.f : static_cast<float>(scene.obj[i]);   // u16 ids are exact in fp32
     }
 
     glGenVertexArrays(1, &vao_);
@@ -70,6 +74,9 @@ bool SplatRenderer::init(const Scene& scene, const std::string& shader_dir, int 
         glVertexAttribDivisor(1 + a, 1);
         off += sizes[a] * sizeof(float);
     }
+    glEnableVertexAttribArray(8);   // object id
+    glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(off));
+    glVertexAttribDivisor(8, 1);
     if (has_sh1_) {
         glGenBuffers(1, &vbo_sh1_);
         glBindBuffer(GL_ARRAY_BUFFER, vbo_sh1_);
@@ -118,10 +125,42 @@ void SplatRenderer::upload(const std::vector<uint32_t>* order) {
     order_is_file_ = (order == nullptr);
 }
 
+void SplatRenderer::setMovedObject(int obj, const float offset[3]) {
+    const bool same = obj == move_obj_ && offset[0] == move_off_[0] && offset[1] == move_off_[1] && offset[2] == move_off_[2];
+    if (same) return;
+    move_obj_ = obj;
+    for (int i = 0; i < 3; ++i) move_off_[i] = offset[i];
+    order_stale_ = true;
+}
+
+float SplatRenderer::keyZ(uint32_t i) const {
+    const float z = scene_->pos[3 * static_cast<size_t>(i) + 2];
+    return (move_obj_ > 0 && i < scene_->obj.size() && scene_->obj[i] == move_obj_) ? z + move_off_[2] : z;
+}
+
 double SplatRenderer::sortForEye(SortMode mode, const float eye[3]) {
     if (mode == SortMode::kFixed) {
-        if (!order_is_file_) upload(nullptr);
-        return 0.0;
+        if (!moveActive()) {
+            if (!order_is_file_) upload(nullptr);
+            order_stale_ = false;
+            return 0.0;
+        }
+        if (!order_stale_ && !order_is_file_) return 0.0;
+        // File order = ascending screen z. Only the moved object's depth changed, and its Gaussians
+        // keep their order among themselves, so merging the two sorted lists gives the full order.
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<uint32_t> moved, rest;
+        moved.reserve(4096);
+        rest.reserve(count_);
+        for (uint32_t i = 0; i < count_; ++i)
+            ((i < scene_->obj.size() && scene_->obj[i] == move_obj_) ? moved : rest).push_back(i);
+        order_.resize(count_);
+        // Ties keep the file rule (stable): the file's own Gaussian first when the keys are equal.
+        std::merge(rest.begin(), rest.end(), moved.begin(), moved.end(), order_.begin(),
+                   [&](uint32_t a, uint32_t b) { return keyZ(a) < keyZ(b); });
+        upload(&order_);
+        order_stale_ = false;
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     const auto t0 = std::chrono::steady_clock::now();
     order_.resize(count_);
@@ -130,12 +169,14 @@ double SplatRenderer::sortForEye(SortMode mode, const float eye[3]) {
     const float* pos = scene_->pos.data();
     if (mode == SortMode::kZ) {
         // Same key and same (stable, ascending) rule as pack.py -> the same order as the file.
-        for (uint32_t i = 0; i < count_; ++i) keys_[i] = pos[3 * static_cast<size_t>(i) + 2];
+        for (uint32_t i = 0; i < count_; ++i) keys_[i] = keyZ(i);
     } else {
         // Farthest from the eye first: ascending in -distance^2.
         for (uint32_t i = 0; i < count_; ++i) {
             const float* p = &pos[3 * static_cast<size_t>(i)];
-            const float dx = p[0] - eye[0], dy = p[1] - eye[1], dz = p[2] - eye[2];
+            const bool mv = move_obj_ > 0 && i < scene_->obj.size() && scene_->obj[i] == move_obj_;
+            const float dx = p[0] + (mv ? move_off_[0] : 0.f) - eye[0], dy = p[1] + (mv ? move_off_[1] : 0.f) - eye[1],
+                        dz = p[2] + (mv ? move_off_[2] : 0.f) - eye[2];
             keys_[i] = -(dx * dx + dy * dy + dz * dz);
         }
     }
@@ -166,6 +207,9 @@ void SplatRenderer::draw(const RenderParams& p) {
     glUniformMatrix3fv(u_map_from_screen_, 1, GL_FALSE, rot);
     glUniform2f(u_alpha_limits_, p.alpha_min, p.alpha_max);
     glUniform1f(u_color_max_, p.color_max);
+    glUniform1f(u_move_obj_, static_cast<float>(p.move_obj));
+    glUniform3f(u_move_offset_, p.move_offset[0], p.move_offset[1], p.move_offset[2]);
+    glUniform1f(u_move_highlight_, p.move_highlight);
 
     glBindVertexArray(vao_);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count_));

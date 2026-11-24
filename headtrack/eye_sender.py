@@ -1,7 +1,7 @@
 """Bridge: head tracking (this folder) -> gs_window renderer.
 
-Runs the same chain as demo.py (camera -> landmarks -> eye position -> Kalman prediction) without drawing
-anything, and sends the eye position to the 3DGS renderer, one UDP datagram per camera frame:
+Runs the same chain as demo.py (camera -> landmarks -> eye position -> smoothing: One Euro filter by default,
+or --filter kalman = the Kalman prediction of demo.py) without drawing anything, and sends the eye position to the 3DGS renderer, one UDP datagram per camera frame:
 
     {"t": <unix seconds>, "eye": [x, y, z], "valid": true|false}
 
@@ -177,8 +177,15 @@ def main():
     ap.add_argument("--save-debug", help="write one camera frame with the found eye positions to this image file")
     ap.add_argument("--search-every", type=int, default=5,
                     help="while no face is found, run the (expensive) face search only on every Nth frame")
+    ap.add_argument("--filter", choices=["oneeuro", "kalman", "none"], default="oneeuro",
+                    help="smoothing of the eye position: oneeuro = adaptive low-pass (steady when still, quick when "
+                         "moving; default), kalman = constant-velocity Kalman + prediction by --latency-ms (amplifies "
+                         "noise when the head is still), none = raw")
+    ap.add_argument("--min-cutoff", type=float, nargs=3, default=[0.5, 0.5, 0.3], metavar=("X", "Y", "Z"),
+                    help="oneeuro: cut-off frequency [Hz] while still, per axis (lower = steadier, more lag)")
+    ap.add_argument("--beta", type=float, default=0.02, help="oneeuro: cut-off increase per mm/s of head speed")
     ap.add_argument("--latency-ms", type=float, default=40.0, help="delay compensated by the Kalman prediction")
-    ap.add_argument("--no-kalman", action="store_true", help="send the raw eye position")
+    ap.add_argument("--no-kalman", action="store_true", help="same as --filter none")
     ap.add_argument("--reacquire-ms", type=float, default=120.0,
                     help="after the face was lost, glide from the held position to the new one with this time constant (0 = jump)")
     ap.add_argument("--scene-meta", help="scene_meta.json of the map: warn if its screen size differs from calib.json")
@@ -189,6 +196,8 @@ def main():
     ap.add_argument("--synth-noise-px", type=float, default=0.7, help="landmark noise (0.7 px is what geometry.py assumes)")
     ap.add_argument("--synth-dropout", type=float, nargs=2, metavar=("T0", "T1"), help="face lost between T0 and T1 seconds")
     args = ap.parse_args()
+    if args.no_kalman:
+        args.filter = "none"
 
     screen, cam, viewer = config.load()
     if args.scene_meta:
@@ -213,6 +222,7 @@ def main():
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     dest = (args.host, args.port)
     head, kalman = g.HeadRotation(cam), g.KalmanCV()
+    euro = g.OneEuro(args.min_cutoff, args.beta)
     eye = np.array([0.0, 0.0, 500.0])
     sent = None                      # last position sent with valid=true (the renderer holds it while the face is lost)
     glide = np.zeros(3)              # remaining offset of the glide after a re-acquisition
@@ -221,6 +231,7 @@ def main():
     t_start = last_t
     n = n_valid = 0
     dts, track_ms, errs = [], [], []
+    print(f"eye_sender: filter {args.filter}" + (f" (min cut-off {args.min_cutoff} Hz, beta {args.beta})" if args.filter == "oneeuro" else ""), flush=True)
     print(f"eye_sender: {backend_name} -> udp {args.host}:{args.port}  (Ctrl+C to stop)", flush=True)
     try:
         while True:
@@ -246,8 +257,10 @@ def main():
             if lm is not None:
                 p_cam = g.eye_position_camera(lm, cam, viewer.ipd_mm, head.foreshortening(lm))
                 raw = g.camera_to_screen(p_cam, cam, screen)
-                if args.no_kalman:
+                if args.filter == "none":
                     eye = raw
+                elif args.filter == "oneeuro":
+                    eye = euro.update(raw, dt)
                 else:
                     sz = g.depth_sigma(p_cam[2], cam, viewer.ipd_mm)
                     sxy = max(p_cam[2] / cam.focal_px * 0.7, 0.3)
@@ -268,13 +281,14 @@ def main():
                         cv2.circle(dbg, (int(p[0]), int(p[1])), 8, (0, 200, 255), 2)
                     cv2.imwrite(args.save_debug, dbg)
                 if args.synth:                                 # error against where the face will be when the frame is shown
-                    ahead = 0.0 if args.no_kalman else args.latency_ms / 1000
+                    ahead = args.latency_ms / 1000 if args.filter == "kalman" else 0.0
                     if np.abs(glide).max() < 1.0:
-                        errs.append(np.abs(out - synth_path(now - src.t0 + ahead)))
+                        errs.append(out - synth_path(now - src.t0 + ahead))
             else:
                 lost = True
                 out = sent if sent is not None else eye
                 kalman.reset()                                 # a re-acquired face must not be extrapolated from old motion
+                euro.reset()
             msg = {"t": round(time.time(), 6), "eye": [round(float(v) / 1000, 5) for v in out], "valid": lm is not None}
             sock.sendto(json.dumps(msg).encode(), dest)
 
@@ -296,7 +310,12 @@ def main():
             print(f"  sent {n} datagrams, face found in {100 * min(n_valid, n) / n:.1f} %")
             print(f"  rate {1 / np.median(dts[30:]):.1f} per second" + ("" if args.synth else f", landmark model median {np.median(track_ms[30:]):.2f} ms"))
             if errs:
-                e = np.array(errs[30:])
+                signed = np.array(errs[30:])
+                e = np.abs(signed)
+                jit = np.abs(np.diff(signed, axis=0))
+                print(f"  shake (frame-to-frame change of the error) [mm]: median x {np.median(jit[:, 0]):.2f}  "
+                      f"y {np.median(jit[:, 1]):.2f}  z {np.median(jit[:, 2]):.2f}   95 % x {np.percentile(jit[:, 0], 95):.2f}  "
+                      f"y {np.percentile(jit[:, 1], 95):.2f}  z {np.percentile(jit[:, 2], 95):.2f}")
                 print(f"  error against the known path [mm]: mean x {e[:, 0].mean():.1f}  y {e[:, 1].mean():.1f}  z {e[:, 2].mean():.1f}"
                       f"   95 % x {np.percentile(e[:, 0], 95):.1f}  y {np.percentile(e[:, 1], 95):.1f}  z {np.percentile(e[:, 2], 95):.1f}")
 

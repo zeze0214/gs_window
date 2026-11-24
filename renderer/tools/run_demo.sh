@@ -15,17 +15,24 @@
 #   QUAD=small   small = +-sqrt(5) sigma (faster), full = +-sqrt(8) sigma
 #   HUD=0        1 shows fps / eye position on screen
 #   CAMERA=0     webcam number for "track" (v4l2-ctl --list-devices)
+#   CAM_FULL_FPS=1  0 = let the webcam drop to a lower frame rate in dim light (the camera's default)
 #   TRACK_SRC    other frame source for "track", e.g. TRACK_SRC="--video clip.mp4" or "--synth" (test without a webcam)
 #   TRACK_PY, TRACK_MODEL   python and landmark model for "track" (default ~/qai/bin/python, face_landmark_detector.tflite)
 #   AUDIENCE=1   0 = do not start the audience view server (../audience/audience_server.py, port 8080),
 #                restart = stop a running server first (after updating its files)
+#   OUTPUT=hdmi  stream = no display on the board: the picture goes over the network (TCP port 47803) to
+#                headtrack/touch_view.py --stream <this board> on a laptop, whose screen is then the window
+#                (set screen.width_m / height_m in device_profile.yaml to the laptop's display)
+#   TOUCH=1      0 = no touch input. 1 = take taps from headtrack/touch_view.py on any host (UDP port 47802)
+#                and drag the Rubik Pi box (interact.object_id in device_profile.yaml) along the desk
 set -u
 cd "$(dirname "$0")" || exit 1
 export GSW_PLATFORM=egl          # the SDL path crashes in the Adreno driver; EGL + GBM + KMS works
 
 # The renderer drives the display itself (KMS). A desktop session (weston) holds the display and makes the
 # renderer stop with "drmModeSetCrtc: Permission denied": stop it for this boot (user-level service, no sudo).
-if pgrep -x weston >/dev/null; then
+OUTPUT=${OUTPUT:-hdmi}
+if [ "$OUTPUT" != stream ] && pgrep -x weston >/dev/null; then
     echo "stopping the desktop session (weston) so the renderer can use the display; it comes back after a reboot"
     systemctl --user stop weston-autostart.service 2>/dev/null; sleep 1
 fi
@@ -37,6 +44,18 @@ scene_file="scene_${SCENE}_sh0.gsw"
 [ -f "$scene_file" ] || { echo "error: $scene_file not found in $(pwd)"; exit 1; }
 extent() { [ "$1" = full ] && echo 2.8284271247 || echo 2.2360679775; }
 hud() { [ "$HUD" = 1 ] && echo --hud || echo --no-hud; }
+out_opts=(--fullscreen --fullscreen-mode-switch)
+if [ "$OUTPUT" = stream ]; then
+    out_opts=(--stream "${STREAM_PORT:-47803}")
+    for ip in $(hostname -I); do echo "picture over the network: laptop runs  python touch_view.py --stream $ip"; done
+elif [ "$OUTPUT" != hdmi ]; then
+    echo "error: OUTPUT must be hdmi or stream"; exit 1
+fi
+touch_opts=()
+if [ "${TOUCH:-1}" != 0 ]; then
+    touch_opts=(--touch --set interact.touch_bind=0.0.0.0)
+    echo "touch input: UDP port 47802 (laptop: python touch_view.py --capture N --board <this board>)"
+fi
 
 # Audience view: a laptop on the same network opens http://<this board>:8080/ in a browser and sees the map
 # with the viewer's eye and view frustum. The server keeps running after the renderer stops.
@@ -59,7 +78,8 @@ fi
 run() {   # run <quad> <extra renderer options...>
     local q=$1; shift
     ./gs_window_renderer --scene "$scene_file" --shader-dir shaders --profile device_profile.yaml \
-        --fullscreen --fullscreen-mode-switch --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 "$@" \
+        "${out_opts[@]}" --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 \
+        "${touch_opts[@]}" "$@" \
         2> >(trap '' INT; exec grep --line-buffered -v -E 'Branch|^$|Build Date|QUALCOMM build|Compiler Version|Build Config|Driver Path|Driver Version|Process Name|PFP:|Pre-rotation|MSM_GEM_NEW|GEM Handle' >&2)
 }
 
@@ -74,6 +94,12 @@ case "$mode" in
     track)      ht=${HEADTRACK:-$HOME/headtrack}; py=${TRACK_PY:-$HOME/qai/bin/python}
                 [ -f "$ht/eye_sender.py" ] || { echo "error: $ht/eye_sender.py not found"; exit 1; }
                 [ -x "$py" ] || { echo "error: $py not found (python with ai-edge-litert; set TRACK_PY)"; exit 1; }
+                # Many UVC webcams (e.g. Logitech C270) halve their frame rate in dim light to expose longer
+                # (15 instead of 30 fps). Keep the full rate: a slightly darker image tracks better than a late one.
+                if [ -z "${TRACK_SRC:-}" ] && [ "${CAM_FULL_FPS:-1}" != 0 ] && command -v v4l2-ctl >/dev/null; then
+                    v4l2-ctl -d "/dev/video${CAMERA:-0}" -c exposure_dynamic_framerate=0 2>/dev/null \
+                        && echo "webcam /dev/video${CAMERA:-0}: dim-light frame-rate drop off (CAM_FULL_FPS=0 keeps it)"
+                fi
                 (cd "$ht" && exec "$py" eye_sender.py --backend litert --model "${TRACK_MODEL:-face_landmark_detector.tflite}" \
                     ${TRACK_SRC:---camera ${CAMERA:-0}} --quiet --scene-meta ../gs_window/audience/scene_meta.json) 2>&1 | sed -u 's/^/[track] /' &
                 trap 'pkill -f "[e]ye_sender.py" 2>/dev/null' EXIT
