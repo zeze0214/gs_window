@@ -80,6 +80,10 @@ interact:
   highlight: 0.12              # brightening while held (0 = none)
   hold_timeout_s: 1.0          # held and no touch message for this long -> released
   offset: null                 # [dx, dy, dz] m, screen frame: draw the object moved (tests; --move-object)
+  adopt_nearby: true           # unlabelled Gaussians under / right around the object move with it: the desk under it
+                               # was never seen and took its colour, which otherwise stays behind as a blurred patch
+  adopt_margin_m: 0.015        # around the object (not behind it, so objects behind stay)
+  adopt_below_m: 0.02          # under its bottom (the desk surface)
 
 # Network picture: no display on the board, the frames go as JPEG over TCP to headtrack/touch_view.py
 # --stream on a laptop, whose screen is then the window (screen.* must be the laptop's display size).

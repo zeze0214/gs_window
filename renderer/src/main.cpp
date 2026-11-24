@@ -173,7 +173,8 @@ bool knownKey(const std::string& k) {
         "mock.mouse_m_per_px", "mock.wheel_m_per_step",
         "stats.csv", "stats.jsonl", "stats.udp",
         "interact.touch", "interact.touch_bind", "interact.touch_port", "interact.object_id", "interact.pick_margin_m",
-        "interact.highlight", "interact.hold_timeout_s", "interact.offset",
+        "interact.highlight", "interact.hold_timeout_s", "interact.offset", "interact.adopt_nearby",
+        "interact.adopt_margin_m", "interact.adopt_below_m",
         "stream.port", "stream.bind", "stream.quality", "stream.fps",
     };
     if (k.rfind("device.", 0) == 0) return true;   // free-form description of the device
@@ -955,6 +956,23 @@ int main(int argc, char** argv) {
     rp.height = rh;
     if (configBad()) return 2;
 
+    // Object move: the unlabelled Gaussians under and right around the object (the never-seen desk under it,
+    // trained to the object's colour) get its id, so no blurred patch stays behind when it is moved. This has to
+    // happen before the upload; the drag keeps the object's own bounds from before.
+    Box3 drag_rest;
+    {
+        const bool moving = prof.boolean("interact.touch", false) || prof.list("interact.offset").size() == 3;
+        if (moving && !opt.print_gl && prof.boolean("interact.adopt_nearby", true)) {
+            const int id = static_cast<int>(prof.num("interact.object_id", 6));
+            const float margin = static_cast<float>(prof.num("interact.adopt_margin_m", 0.015));
+            const float below = static_cast<float>(prof.num("interact.adopt_below_m", 0.02));
+            const size_t n = ObjectDrag::adoptNearby(scene, id, margin, below, drag_rest);
+            if (drag_rest.valid)
+                fprintf(stderr, "object move: %zu unlabelled Gaussians within %.0f mm of object %d (down to %.0f mm under it) "
+                                "move with it (interact.adopt_*)\n", n, margin * 1000.0, id, below * 1000.0);
+        }
+    }
+
     SplatRenderer renderer;
     if (!renderer.init(scene, shader_dir, rp.sh_degree, err)) {
         fprintf(stderr, "error: %s\n", err.c_str());
@@ -1009,6 +1027,7 @@ int main(int argc, char** argv) {
         dc.pick_margin_m = static_cast<float>(prof.num("interact.pick_margin_m", dc.pick_margin_m));
         dc.highlight = static_cast<float>(prof.num("interact.highlight", dc.highlight));
         dc.hold_timeout_s = static_cast<float>(prof.num("interact.hold_timeout_s", dc.hold_timeout_s));
+        if (drag_rest.valid) dc.rest_override = drag_rest;   // the object's own bounds, before adoptNearby
         if (configBad()) return 2;
         if (!drag.init(scene, dc, err)) {
             fprintf(stderr, "error: object move: %s\n", err.c_str());

@@ -27,6 +27,7 @@ struct ObjectDragConfig {
     float max_reach_m = 2.0f;      // desk hits farther than this from the eye are ignored (grazing rays)
     float max_step_m = 0.15f;      // largest move of one event (a glitch cannot throw the object away)
     float glass_gap_m = 0.01f;     // the object always stays at least this far behind the screen plane
+    Box3 rest_override;            // valid: use these bounds instead of measuring the object (see adoptNearby)
 };
 
 class ObjectDrag {
@@ -51,7 +52,15 @@ public:
     const Box3& restBounds() const { return rest_; }
     std::string status() const;
 
-    // Geometry helpers (public for the self test).
+    // Robust (1..99 % per axis) bounds of the Gaussians with object id `id`; false if there is none.
+    static bool objectBounds(const Scene& scene, int id, Box3& out);
+    // Gives unlabelled Gaussians (id 0) next to object `id` that id, so they move with it. The capture missed
+    // the surface under an object (the desk under the box was never seen), and the training filled it with the
+    // object's colour: without this a blurred patch in the object's colour stays behind when it is moved.
+    // Region = the object's bounds grown by margin_m, down to below_m under its bottom (along the map's up axis),
+    // nothing behind it (away from the viewer) so objects behind it stay. Returns how many were relabelled and
+    // the bounds before (for ObjectDragConfig::rest_override).
+    static size_t adoptNearby(Scene& scene, int id, float margin_m, float below_m, Box3& before);
     // Ray from the eye through the screen point of picture coordinates uv (origin top-left, v down).
     static void touchRay(const float eye[3], const float uv[2], float screen_w_m, float screen_h_m, float dir[3]);
     // Entry parameter t >= 0 of the ray origin + t * dir into the box grown by margin; false if missed.

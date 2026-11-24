@@ -36,6 +36,54 @@ bool ObjectDrag::rayBox(const float origin[3], const float dir[3], const Box3& b
     return true;
 }
 
+bool ObjectDrag::objectBounds(const Scene& scene, int id, Box3& out) {
+    std::vector<float> axis[3];
+    for (uint64_t i = 0; i < scene.count && i < scene.obj.size(); ++i)
+        if (scene.obj[i] == id)
+            for (int k = 0; k < 3; ++k) axis[k].push_back(scene.pos[3 * i + k]);
+    const size_t n = axis[0].size();
+    if (n == 0) return false;
+    // 1..99 % per axis: a few stray Gaussians labelled with the object must not blow up its box.
+    for (int k = 0; k < 3; ++k) {
+        std::vector<float>& v = axis[k];
+        const size_t a = (n - 1) / 100, b = n - 1 - (n - 1) / 100;
+        std::nth_element(v.begin(), v.begin() + a, v.end());
+        out.lo[k] = v[a];
+        std::nth_element(v.begin(), v.begin() + b, v.end());
+        out.hi[k] = v[b];
+    }
+    out.valid = true;
+    return true;
+}
+
+size_t ObjectDrag::adoptNearby(Scene& scene, int id, float margin_m, float below_m, Box3& before) {
+    if (!objectBounds(scene, id, before)) return 0;
+    // Up axis of the map in the screen frame (third row of map_from_screen's rotation): the largest component.
+    const float* m = scene.map_from_screen;
+    const float up[3] = {m[8], m[9], m[10]};
+    int ua = 0;
+    for (int k = 1; k < 3; ++k)
+        if (std::fabs(up[k]) > std::fabs(up[ua])) ua = k;
+    float lo[3], hi[3];
+    for (int k = 0; k < 3; ++k) {
+        lo[k] = before.lo[k] - margin_m;
+        hi[k] = before.hi[k] + margin_m;
+    }
+    lo[2] = before.lo[2];   // screen z: nothing behind the object (away from the viewer)
+    if (up[ua] >= 0) lo[ua] = before.lo[ua] - below_m;
+    else hi[ua] = before.hi[ua] + below_m;
+    size_t n = 0;
+    for (uint64_t i = 0; i < scene.count && i < scene.obj.size(); ++i) {
+        if (scene.obj[i] != 0) continue;
+        const float* p = &scene.pos[3 * i];
+        if (p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1] && p[2] >= lo[2] && p[2] <= hi[2]) {
+            scene.obj[i] = static_cast<uint16_t>(id);
+            ++n;
+        }
+    }
+    return n;
+}
+
 bool ObjectDrag::init(const Scene& scene, const ObjectDragConfig& cfg, std::string& err) {
     cfg_ = cfg;
     ready_ = held_ = false;
@@ -44,24 +92,12 @@ bool ObjectDrag::init(const Scene& scene, const ObjectDragConfig& cfg, std::stri
         err = "object id must be 1..65535";
         return false;
     }
-    std::vector<float> axis[3];
-    for (uint64_t i = 0; i < scene.count && i < scene.obj.size(); ++i)
-        if (scene.obj[i] == cfg.object_id)
-            for (int k = 0; k < 3; ++k) axis[k].push_back(scene.pos[3 * i + k]);
-    const size_t n = axis[0].size();
-    if (n == 0) {
+    if (cfg.rest_override.valid) {
+        rest_ = cfg.rest_override;
+    } else if (!objectBounds(scene, cfg.object_id, rest_)) {
         err = "the scene has no Gaussian with object id " + std::to_string(cfg.object_id) +
               ((scene.flags & kFlagHasObjectIds) ? "" : " (the scene file carries no object ids: re-pack from a PLY with object_id)");
         return false;
-    }
-    // 1..99 % per axis: a few stray Gaussians labelled with the object must not blow up its box.
-    for (int k = 0; k < 3; ++k) {
-        std::vector<float>& v = axis[k];
-        const size_t a = (n - 1) / 100, b = n - 1 - (n - 1) / 100;
-        std::nth_element(v.begin(), v.begin() + a, v.end());
-        rest_.lo[k] = v[a];
-        std::nth_element(v.begin(), v.begin() + b, v.end());
-        rest_.hi[k] = v[b];
     }
     rest_.valid = true;
     rest_.center(centre_);
