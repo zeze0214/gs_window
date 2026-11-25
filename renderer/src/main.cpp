@@ -416,13 +416,13 @@ int selfTest() {
         v.eye[1] = 0.1f;
         v.eye[2] = 0.45f;
         double t = 0;
-        for (int k = 0; k < 10; ++k, t += 0.033) s4.update(&v, t);
+        for (int k = 0; k < 30; ++k, t += 0.033) s4.update(&v, t);   // 1 s: the start-up glide has settled
         EyeSample lost = v;
         lost.valid = false;
         s4.update(&lost, t);
-        for (; t < 0.9; t += 0.033) s4.update(nullptr, t);
+        for (const double t_lost = t; t < t_lost + 0.9; t += 0.033) s4.update(nullptr, t);
         check(std::fabs(s4.state().eye[0] - 0.15f) < 1e-4f && !s4.state().returning, "face lost: holds the last position first");
-        for (; t < 3.5; t += 0.033) s4.update(nullptr, t);
+        for (const double t_lost = t - 0.9; t < t_lost + 3.5; t += 0.033) s4.update(nullptr, t);
         check(s4.state().returning && std::fabs(s4.state().eye[0]) < 0.002f, "face lost for long: back at the start view");
         v.eye[0] = -0.1f;
         const float before = s4.state().eye[0];
@@ -431,6 +431,11 @@ int selfTest() {
         check(std::fabs(s4.state().eye[0] - before) < 0.03f && !s4.state().returning, "face back: no jump");
         for (int k = 0; k < 40; ++k) s4.update(&v, t += 0.033);
         check(std::fabs(s4.state().eye[0] + 0.1f) < 0.002f, "face back: reaches the tracked position");
+        EyeSafety s5(c4);   // the first face found eases in from the start view as well
+        s5.update(nullptr, 0.0);
+        v.eye[0] = 0.15f;
+        s5.update(&v, 0.033);
+        check(std::fabs(s5.state().eye[0]) < 0.03f, "first face found: no jump from the start view");
     }
 
     // strict number parsing (command line / batch)

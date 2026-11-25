@@ -43,6 +43,8 @@ EyeSafety::EyeSafety(const EyeSafetyConfig& cfg) : cfg_(cfg) {
     for (int i = 0; i < 3; ++i) state_.raw[i] = cfg.default_eye[i];
     applyLimits(cfg.default_eye);
     for (int i = 0; i < 3; ++i) home_[i] = target_[i] = shown_[i] = state_.eye[i];
+    // With the return feature on, the first face found also eases in from the start view instead of jumping.
+    away_ = cfg_.return_after_s >= 0;
 }
 
 void EyeSafety::applyLimits(const float in[3]) {
