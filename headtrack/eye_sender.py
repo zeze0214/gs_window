@@ -184,6 +184,10 @@ def main():
     ap.add_argument("--min-cutoff", type=float, nargs=3, default=[0.5, 0.5, 0.3], metavar=("X", "Y", "Z"),
                     help="oneeuro: cut-off frequency [Hz] while still, per axis (lower = steadier, more lag)")
     ap.add_argument("--beta", type=float, default=0.02, help="oneeuro: cut-off increase per mm/s of head speed")
+    ap.add_argument("--min-dist-mm", type=float, default=150.0,
+                    help="a face closer to the camera than this is not plausible: treated as lost")
+    ap.add_argument("--max-dist-mm", type=float, default=1200.0,
+                    help="a face farther than this is not the viewer (someone behind, a picture): treated as lost")
     ap.add_argument("--latency-ms", type=float, default=40.0, help="delay compensated by the Kalman prediction")
     ap.add_argument("--no-kalman", action="store_true", help="same as --filter none")
     ap.add_argument("--reacquire-ms", type=float, default=120.0,
@@ -256,6 +260,9 @@ def main():
 
             if lm is not None:
                 p_cam = g.eye_position_camera(lm, cam, viewer.ipd_mm, head.foreshortening(lm))
+                if not (args.min_dist_mm <= p_cam[2] <= args.max_dist_mm):
+                    lm = None                                  # not a plausible face (half a face at the edge, ...)
+            if lm is not None:
                 raw = g.camera_to_screen(p_cam, cam, screen)
                 if args.filter == "none":
                     eye = raw
