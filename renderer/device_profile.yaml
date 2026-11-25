@@ -66,6 +66,9 @@ eye:
   soft_stop_margin_m: 0.03     # principle 10: soft knee width in front of the eye_volume_max faces (TBD)
   timeout_s: 0.5               # no message for this long -> treated as invalid (hold last value)
   min_z_m: 0.05                # hard floor for eye z (the projection needs z > 0), used even without an eye volume
+  return_after_s: 1.0          # face lost this long -> glide back to the start view (eye.default); -1 = hold forever
+  return_time_s: 0.8           # time constant of that glide
+  reacquire_s: 0.25            # face found again after a return: glide to it with this time constant (0 = jump)
   udp_bind: "127.0.0.1"        # proposal
   udp_port: 47800              # proposal
 

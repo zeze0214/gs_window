@@ -40,6 +40,13 @@ struct EyeSafetyConfig {
     float min_z_m = 0.05f;         // hard floor for z, applied always
     float default_eye[3] = {0, 0, 0.5f};
     bool enabled = true;           // false: pass the raw eye through (only the z floor remains)
+    // Face lost (no valid sample for return_after_s): glide back to the start view (default_eye) with time
+    // constant return_time_s instead of holding the last position forever. < 0 = hold forever.
+    float return_after_s = -1.f;
+    float return_time_s = 0.8f;
+    // Face found again after such a return: glide from the shown position to the tracked one (time constant),
+    // so the view does not jump. 0 = jump.
+    float reacquire_s = 0.25f;
 };
 
 struct EyeState {
@@ -47,6 +54,7 @@ struct EyeState {
     float raw[3] = {0, 0, 0.5f};   // last valid raw input
     bool tracking = false;         // the newest sample is valid and fresh (false = holding the last value)
     bool limited = false;          // the soft stop changed the position
+    bool returning = false;        // face lost for return_after_s: gliding back to the start view
     double sample_age_s = 0;       // time since the last valid sample
     double sample_t = -1;          // sender time stamp `t` of the sample `eye` came from (-1 = none yet)
 };
@@ -71,6 +79,11 @@ private:
     EyeState state_;
     double last_valid_time_ = -1;
     bool have_valid_ = false, last_sample_valid_ = false;
+    // Return to the start view: target_ = newest limited sample (or the start view), home_ = the start view
+    // after the limits, shown_ = what is rendered, glide_ = remaining offset after a re-acquisition.
+    float target_[3] = {0, 0, 0.5f}, home_[3] = {0, 0, 0.5f}, shown_[3] = {0, 0, 0.5f}, glide_[3] = {0, 0, 0};
+    double last_now_ = -1;
+    bool away_ = false;            // shown_ left the held position towards home_
 };
 
 // ---------------------------------------------------------------- sources

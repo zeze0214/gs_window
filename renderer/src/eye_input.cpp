@@ -42,6 +42,7 @@ EyeSafety::EyeSafety(const EyeSafetyConfig& cfg) : cfg_(cfg) {
     // outside eye_volume_max can never be rendered (it is shown while no valid sample has arrived).
     for (int i = 0; i < 3; ++i) state_.raw[i] = cfg.default_eye[i];
     applyLimits(cfg.default_eye);
+    for (int i = 0; i < 3; ++i) home_[i] = target_[i] = shown_[i] = state_.eye[i];
 }
 
 void EyeSafety::applyLimits(const float in[3]) {
@@ -65,16 +66,42 @@ const EyeState& EyeSafety::update(const EyeSample* s, double now) {
     bool finite = false;
     if (s && s->valid) finite = std::isfinite(s->eye[0]) && std::isfinite(s->eye[1]) && std::isfinite(s->eye[2]);
     if (s) last_sample_valid_ = finite;
+    double dt = last_now_ < 0 ? 0.0 : now - last_now_;
+    if (dt < 0) dt = 0;
+    if (dt > 0.2) dt = 0.2;
+    last_now_ = now;
     if (finite) {
         have_valid_ = true;
         last_valid_time_ = now;
         for (int i = 0; i < 3; ++i) state_.raw[i] = s->eye[i];
         applyLimits(s->eye);
+        for (int i = 0; i < 3; ++i) target_[i] = state_.eye[i];
         state_.sample_t = s->t;
+        if (away_) {   // the face is back after a return: start from what is shown, not with a jump
+            for (int i = 0; i < 3; ++i) glide_[i] = cfg_.reacquire_s > 0 ? shown_[i] - target_[i] : 0.f;
+            away_ = false;
+        }
     }
-    // invalid / missing sample: state_.eye keeps the last value (hold)
+    // invalid / missing sample: target_ keeps the last value (hold)
     state_.sample_age_s = have_valid_ ? now - last_valid_time_ : 1e9;
     state_.tracking = have_valid_ && last_sample_valid_ && state_.sample_age_s <= cfg_.timeout_s;
+    state_.returning = !state_.tracking && have_valid_ && cfg_.return_after_s >= 0 &&
+                       state_.sample_age_s > cfg_.return_after_s;
+    if (state_.returning) {   // face gone for a while: back to the start view (home_ is already inside the limits)
+        away_ = true;
+        const double a = 1.0 - std::exp(-dt / std::max(1e-3, static_cast<double>(cfg_.return_time_s)));
+        for (int i = 0; i < 3; ++i) {
+            shown_[i] += static_cast<float>((home_[i] - shown_[i]) * a);
+            glide_[i] = 0.f;
+        }
+    } else {
+        const float k = cfg_.reacquire_s > 0 ? static_cast<float>(std::exp(-dt / cfg_.reacquire_s)) : 0.f;
+        for (int i = 0; i < 3; ++i) {
+            glide_[i] *= k;
+            shown_[i] = target_[i] + glide_[i];
+        }
+    }
+    for (int i = 0; i < 3; ++i) state_.eye[i] = shown_[i];
     return state_;
 }
 

@@ -168,6 +168,7 @@ bool knownKey(const std::string& k) {
         "render.sort", "render.color_clamp_max", "render.scene_scale", "render.target_format", "render.render_resolution_px",
         "display.fullscreen", "display.fullscreen_mode_switch", "display.vsync", "display.hud", "display.window_px",
         "eye.source", "eye.default", "eye.soft_stop_margin_m", "eye.timeout_s", "eye.min_z_m", "eye.udp_bind",
+        "eye.return_after_s", "eye.return_time_s", "eye.reacquire_s",
         "eye.udp_port",
         "mock.trajectory_period_s", "mock.trajectory_overshoot", "mock.bench_cycle_frames", "mock.key_speed_m_s",
         "mock.mouse_m_per_px", "mock.wheel_m_per_step",
@@ -397,6 +398,39 @@ int selfTest() {
         v.eye[1] = 0.1f;
         v.eye[2] = 0.4f;
         check(s3.update(&v, 0.0).eye[0] == 0.1f && s3.state().sample_t == 42.0, "inverted eye volume does not pin the eye; t is carried");
+    }
+
+    // face lost: hold, then glide back to the start view; face back: glide to it without a jump
+    {
+        EyeSafetyConfig c4 = cfg;
+        c4.default_eye[0] = 0.f;
+        c4.default_eye[1] = 0.1f;
+        c4.default_eye[2] = 0.45f;
+        c4.return_after_s = 1.0f;
+        c4.return_time_s = 0.3f;
+        c4.reacquire_s = 0.2f;
+        EyeSafety s4(c4);
+        EyeSample v;
+        v.valid = true;
+        v.eye[0] = 0.15f;
+        v.eye[1] = 0.1f;
+        v.eye[2] = 0.45f;
+        double t = 0;
+        for (int k = 0; k < 10; ++k, t += 0.033) s4.update(&v, t);
+        EyeSample lost = v;
+        lost.valid = false;
+        s4.update(&lost, t);
+        for (; t < 0.9; t += 0.033) s4.update(nullptr, t);
+        check(std::fabs(s4.state().eye[0] - 0.15f) < 1e-4f && !s4.state().returning, "face lost: holds the last position first");
+        for (; t < 3.5; t += 0.033) s4.update(nullptr, t);
+        check(s4.state().returning && std::fabs(s4.state().eye[0]) < 0.002f, "face lost for long: back at the start view");
+        v.eye[0] = -0.1f;
+        const float before = s4.state().eye[0];
+        s4.update(&v, t);
+        // one frame (33 ms) of a 0.2 s glide covers about 15 % of the 10 cm way, a jump would cover all of it
+        check(std::fabs(s4.state().eye[0] - before) < 0.03f && !s4.state().returning, "face back: no jump");
+        for (int k = 0; k < 40; ++k) s4.update(&v, t += 0.033);
+        check(std::fabs(s4.state().eye[0] + 0.1f) < 0.002f, "face back: reaches the tracked position");
     }
 
     // strict number parsing (command line / batch)
@@ -1160,6 +1194,9 @@ int main(int argc, char** argv) {
     }
     if (opt.have_eye)
         for (int i = 0; i < 3; ++i) sc.default_eye[i] = opt.eye[i] * inv_scale;
+    sc.return_after_s = static_cast<float>(prof.num("eye.return_after_s", 1.0));
+    sc.return_time_s = static_cast<float>(prof.num("eye.return_time_s", 0.8));
+    sc.reacquire_s = static_cast<float>(prof.num("eye.reacquire_s", 0.25));
     // The start / fallback eye goes through the same limits as every sample (principle 10).
     EyeSafety safety(sc);
     if (!opt.eye_safety) {
@@ -1355,7 +1392,7 @@ int main(int argc, char** argv) {
                                 : fmt("fps %6.1f  frame %6.2f ms  cpu %5.2f ms  gpu n/a", hud_fps, hud_frame_ms, hud_cpu_ms));
             lines.push_back(fmt("eye %+.3f %+.3f %+.3f m  [%s: %s]", es.eye[0], es.eye[1], es.eye[2], source->name(),
                                 source->status().c_str()));
-            lines.push_back(fmt("input %s%s%s", es.tracking ? "TRACKING" : fmt("HOLD (no valid sample for %.1f s)", es.sample_age_s > 99 ? 99.0 : es.sample_age_s).c_str(),
+            lines.push_back(fmt("input %s%s%s", es.tracking ? "TRACKING" : fmt(es.returning ? "RETURN to the start view (no face for %.1f s)" : "HOLD (no valid sample for %.1f s)", es.sample_age_s > 99 ? 99.0 : es.sample_age_s).c_str(),
                                 es.limited ? "  LIMIT (eye_volume_max soft stop)" : "",
                                 safety.clampActive() ? "" : "  !! EYE LIMIT OFF (no eye_volume_max) !!"));
             if (touch) lines.push_back("touch " + touch->status() + "  " + drag.status());
