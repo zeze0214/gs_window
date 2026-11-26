@@ -66,6 +66,9 @@ eye:
   soft_stop_margin_m: 0.03     # principle 10: soft knee width in front of the eye_volume_max faces (TBD)
   timeout_s: 0.5               # no message for this long -> treated as invalid (hold last value)
   min_z_m: 0.05                # hard floor for eye z (the projection needs z > 0), used even without an eye volume
+  return_after_s: 1.0          # face lost this long -> glide back to the start view (eye.default); -1 = hold forever
+  return_time_s: 0.8           # time constant of that glide
+  reacquire_s: 0.25            # face found again after a return: glide to it with this time constant (0 = jump)
   udp_bind: "127.0.0.1"        # proposal
   udp_port: 47800              # proposal
 
@@ -76,10 +79,23 @@ interact:
   touch_bind: "127.0.0.1"      # run_demo.sh uses 0.0.0.0 (the laptop sends over Wi-Fi)
   touch_port: 47802
   object_id: 6                 # scene_meta.json "objects": 6 = rubik_pi_box_upright (2026-11-13 map)
+  objects: [6, 4, 5, 10]       # all movable objects (overrides object_id): box, green scarf, coffee cup, black cat;
+                               # a touch picks the one nearest the eye along the finger's ray
   pick_margin_m: 0.02          # the object's box is grown by this much for picking
   highlight: 0.12              # brightening while held (0 = none)
   hold_timeout_s: 1.0          # held and no touch message for this long -> released
   offset: null                 # [dx, dy, dz] m, screen frame: draw the object moved (tests; --move-object)
+  adopt_nearby: true           # unlabelled Gaussians under / right around the object move with it: the desk under it
+                               # was never seen and took its colour, which otherwise stays behind as a blurred patch
+  adopt_margin_m: 0.015        # around the object (not behind it, so objects behind stay)
+  adopt_below_m: 0.02          # under its bottom (the desk surface)
+  hide_fillers: true           # the never-seen space behind an object was filled by training with a few big blurred
+                               # Gaussians (a bright smudge once the object is moved): fade them out when it moves away
+  filler_min_sigma_m: 0.008    # only Gaussians larger than this (normal surface detail is ~2-3 mm)
+  filler_depth_m: 0.25         # how far behind the object to look
+  fill_copy: true              # fill the hole an object left in a repeating background with a copy from beside it
+  fill_copy_labels: [2]        # which backgrounds: 2 = keyboard (2026-11-13 map)
+  fill_copy_pitch_m: 0.01905   # copy a whole number of this (one keyboard key) away, so copied keys line up
 
 # Network picture: no display on the board, the frames go as JPEG over TCP to headtrack/touch_view.py
 # --stream on a laptop, whose screen is then the window (screen.* must be the laptop's display size).
@@ -87,7 +103,10 @@ stream:
   port: 0                      # 0 = off (display output); run_demo.sh OUTPUT=stream / --stream uses 47803
   bind: "0.0.0.0"
   quality: 80                  # JPEG quality 1-100
-  fps: 30                      # frame-rate limit (there is no vsync without a display)
+  fps: 60                      # frame-rate limit (there is no vsync without a display)
+  scale: 0.75                  # sent picture size relative to the render size (0.75: 960x540 from 1280x720).
+                               # Measured on the Rubik Pi 3 over Wi-Fi (2026-11-25): 1280x720 at 30 fps = ~59 ms
+                               # from frame start to decoded on the laptop, 0.75 at 60 fps = ~43 ms and 40-56 fps
 
 mock:
   trajectory_period_s: 6.0     # one full cycle of a scripted trajectory

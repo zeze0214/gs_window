@@ -14,7 +14,7 @@
 #   SCENE=100k   50k | 100k | 200k | 300k                    (scene_<SCENE>_sh0.gsw)
 #   QUAD=small   small = +-sqrt(5) sigma (faster), full = +-sqrt(8) sigma
 #   HUD=0        1 shows fps / eye position on screen
-#   CAMERA=0     webcam number for "track" (v4l2-ctl --list-devices)
+#   CAMERA       webcam number for "track"; default: the first USB webcam, found by itself (v4l2-ctl --list-devices)
 #   CAM_FULL_FPS=1  0 = let the webcam drop to a lower frame rate in dim light (the camera's default)
 #   TRACK_SRC    other frame source for "track", e.g. TRACK_SRC="--video clip.mp4" or "--synth" (test without a webcam)
 #   TRACK_PY, TRACK_MODEL   python and landmark model for "track" (default ~/qai/bin/python, face_landmark_detector.tflite)
@@ -75,6 +75,12 @@ if [ "${AUDIENCE:-1}" != 0 ] && [ -f $aud/audience_server.py ]; then
     else echo "audience view did not start:"; tail -n 3 $aud/audience.log; fi
 fi
 
+usb_video_nodes() {   # numbers N of /dev/videoN that belong to USB cameras, in v4l2-ctl order (capture node first)
+    command -v v4l2-ctl >/dev/null || return 0
+    v4l2-ctl --list-devices 2>/dev/null | awk '/^[^ \t]/ { usb = ($0 ~ /\(usb-/) ; next }
+        usb && /\/dev\/video[0-9]+/ { sub(/.*\/dev\/video/, ""); print }'
+}
+
 run() {   # run <quad> <extra renderer options...>
     local q=$1; shift
     ./gs_window_renderer --scene "$scene_file" --shader-dir shaders --profile device_profile.yaml \
@@ -94,6 +100,20 @@ case "$mode" in
     track)      ht=${HEADTRACK:-$HOME/headtrack}; py=${TRACK_PY:-$HOME/qai/bin/python}
                 [ -f "$ht/eye_sender.py" ] || { echo "error: $ht/eye_sender.py not found"; exit 1; }
                 [ -x "$py" ] || { echo "error: $py not found (python with ai-edge-litert; set TRACK_PY)"; exit 1; }
+                # Webcam number: the first USB camera, found by itself (the number changes with what is plugged in
+                # at boot). A CAMERA= that is not a USB camera falls back to the one found.
+                if [ -z "${TRACK_SRC:-}" ]; then
+                    usb_cams=$(usb_video_nodes)
+                    found=$(echo "$usb_cams" | head -n 1)
+                    if [ -z "${CAMERA:-}" ]; then
+                        [ -n "$found" ] || { echo "error: no USB webcam found (v4l2-ctl --list-devices); plug it into the board"; exit 1; }
+                        CAMERA=$found
+                        echo "webcam: /dev/video$CAMERA (found by itself; CAMERA=N chooses another)"
+                    elif [ -n "$found" ] && ! echo "$usb_cams" | grep -qx "$CAMERA"; then
+                        echo "warning: CAMERA=$CAMERA is not a USB webcam; using /dev/video$found instead"
+                        CAMERA=$found
+                    fi
+                fi
                 # Many UVC webcams (e.g. Logitech C270) halve their frame rate in dim light to expose longer
                 # (15 instead of 30 fps). Keep the full rate: a slightly darker image tracks better than a late one.
                 if [ -z "${TRACK_SRC:-}" ] && [ "${CAM_FULL_FPS:-1}" != 0 ] && command -v v4l2-ctl >/dev/null; then

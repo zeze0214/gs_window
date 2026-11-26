@@ -149,11 +149,17 @@ class LiteRTBackend:
             if self._roi is None:
                 return None
         score, lm = self._infer(bgr, self._roi)
-        if score < 0.5:
+        h, w = bgr.shape[:2]
+        lo, hi = lm.min(axis=0), lm.max(axis=0)
+        side = 1.5 * float((hi - lo).max())
+        # A face leaving the picture: the model still answers on the half that is left (the rest is black padding)
+        # with a fair score, and the ROI follows it off the edge and grows, so a "face" with a wrong size (and depth)
+        # is tracked on. Count it as lost when much of it lies outside the picture or it would fill the picture.
+        inside = float(((lm[:, 0] >= 0) & (lm[:, 0] < w) & (lm[:, 1] >= 0) & (lm[:, 1] < h)).mean())
+        if score < 0.5 or inside < 0.9 or side > 1.2 * h:
             self._roi = None
             return None
-        lo, hi = lm.min(axis=0), lm.max(axis=0)
-        self._roi = (*((lo + hi) / 2), 1.5 * float((hi - lo).max()))
+        self._roi = (*((lo + hi) / 2), side)
         return lm.astype(np.float32)
 
 

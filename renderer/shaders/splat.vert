@@ -30,11 +30,17 @@ uniform vec3 u_near_far_aware;   // x: near [m], y: far [m], z: 1.0 = opacity-aw
 uniform int u_sh_degree;         // 0 or 1
 uniform mat3 u_map_from_screen;  // rotation part (SH directions are evaluated in the map frame)
 uniform float u_color_max;       // upper colour clamp (a huge value = no clamp, the gsplat convention)
-// Object move (touch drag): the Gaussians of object u_move_obj are translated by u_move_offset
-// (screen frame [m]) and, while held, brightened by u_move_highlight. u_move_obj < 0.5 = no object.
-uniform float u_move_obj;
-uniform vec3 u_move_offset;
-uniform float u_move_highlight;
+// Object move (touch drag): the Gaussians of object id k are translated by u_obj_move[k].xyz (screen
+// frame [m]) and, while held, brightened by u_obj_move[k].w. Row 0 (no object) stays zero.
+const int MAX_OBJECTS = 32;      // = kMaxObjects in splat_renderer.h
+uniform vec4 u_obj_move[MAX_OBJECTS];
+// Shadow fillers: large Gaussians that training put into the never-seen space behind object k carry the id
+// kFillerBase + k (see ObjectDrag::markShadowFillers). They fade out by u_obj_away[k] (0 = object in place,
+// 1 = moved away), so a moved object leaves the real background instead of a bright blur.
+const int FILLER_BASE = 100;     // = kFillerBase in splat_renderer.h
+// Copies of background from beside the hole behind object k (kCopyBase + k) appear by u_obj_away[k].
+const int COPY_BASE = 200;       // = kCopyBase in splat_renderer.h
+uniform float u_obj_away[MAX_OBJECTS];
 
 flat out vec4 v_color;           // rgb, opacity
 out vec2 v_uv;                   // position inside the quad in units of sigma
@@ -44,11 +50,22 @@ const float SH_C1 = 0.4886025119029199;
 
 void main() {
     // A pure translation leaves the covariance unchanged; only the centre moves.
-    bool moved = u_move_obj > 0.5 && abs(a_obj - u_move_obj) < 0.5;
-    vec3 pos = moved ? a_pos + u_move_offset : a_pos;
+    int obj = int(a_obj + 0.5);
+    float hide = 0.0;
+    if (obj >= COPY_BASE) {
+        int k = obj - COPY_BASE;
+        hide = (k > 0 && k < MAX_OBJECTS) ? 1.0 - u_obj_away[k] : 1.0;
+        obj = 0;
+    } else if (obj >= FILLER_BASE) {
+        int k = obj - FILLER_BASE;
+        hide = (k > 0 && k < MAX_OBJECTS) ? u_obj_away[k] : 0.0;
+        obj = 0;
+    }
+    vec4 mv = (obj > 0 && obj < MAX_OBJECTS) ? u_obj_move[obj] : vec4(0.0);
+    vec3 pos = a_pos + mv.xyz;
     vec3 t = pos - u_eye;                   // eye -> Gaussian
     float depth = -t.z;                     // distance in front of the eye plane (> 0 when visible)
-    float opacity = a_sh0_opacity.a;
+    float opacity = a_sh0_opacity.a * (1.0 - hide);
     float alpha_min = u_params.z;
 
     // Culled instances collapse to a point outside the clip volume.
@@ -113,6 +130,6 @@ void main() {
         vec3 d = normalize(u_map_from_screen * t);
         rgb += SH_C1 * (-d.y * a_sh1_0 + d.z * a_sh1_1 - d.x * a_sh1_2);
     }
-    if (moved) rgb = mix(rgb, vec3(1.0), u_move_highlight);
+    if (mv.w > 0.0) rgb = mix(rgb, vec3(1.0), mv.w);
     v_color = vec4(clamp(rgb, 0.0, u_color_max), opacity);
 }
