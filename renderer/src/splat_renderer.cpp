@@ -37,9 +37,8 @@ bool SplatRenderer::init(const Scene& scene, const std::string& shader_dir, int 
     u_map_from_screen_ = glGetUniformLocation(program_, "u_map_from_screen");
     u_alpha_limits_ = glGetUniformLocation(program_, "u_alpha_limits");
     u_color_max_ = glGetUniformLocation(program_, "u_color_max");
-    u_move_obj_ = glGetUniformLocation(program_, "u_move_obj");
-    u_move_offset_ = glGetUniformLocation(program_, "u_move_offset");
-    u_move_highlight_ = glGetUniformLocation(program_, "u_move_highlight");
+    u_obj_move_ = glGetUniformLocation(program_, "u_obj_move");
+    u_obj_away_ = glGetUniformLocation(program_, "u_obj_away");
 
     // Interleave the per-Gaussian attributes (file order = back to front).
     base_.resize(static_cast<size_t>(count_) * kInstFloats);
@@ -125,17 +124,32 @@ void SplatRenderer::upload(const std::vector<uint32_t>* order) {
     order_is_file_ = (order == nullptr);
 }
 
-void SplatRenderer::setMovedObject(int obj, const float offset[3]) {
-    const bool same = obj == move_obj_ && offset[0] == move_off_[0] && offset[1] == move_off_[1] && offset[2] == move_off_[2];
-    if (same) return;
-    move_obj_ = obj;
-    for (int i = 0; i < 3; ++i) move_off_[i] = offset[i];
+void SplatRenderer::setObjectOffset(int obj, const float offset[3]) {
+    if (obj <= 0 || obj >= kMaxObjects) return;
+    float* o = obj_off_[obj];
+    if (offset[0] == o[0] && offset[1] == o[1] && offset[2] == o[2]) return;
+    for (int i = 0; i < 3; ++i) o[i] = offset[i];
     order_stale_ = true;
+}
+
+bool SplatRenderer::moveActive() const {
+    for (int k = 1; k < kMaxObjects; ++k)
+        if (obj_off_[k][0] != 0.f || obj_off_[k][1] != 0.f || obj_off_[k][2] != 0.f) return true;
+    return false;
+}
+
+const float* SplatRenderer::offsetOf(uint32_t i) const {
+    if (i >= scene_->obj.size()) return nullptr;
+    const int k = scene_->obj[i];
+    if (k <= 0 || k >= kMaxObjects) return nullptr;
+    const float* o = obj_off_[k];
+    return (o[0] != 0.f || o[1] != 0.f || o[2] != 0.f) ? o : nullptr;
 }
 
 float SplatRenderer::keyZ(uint32_t i) const {
     const float z = scene_->pos[3 * static_cast<size_t>(i) + 2];
-    return (move_obj_ > 0 && i < scene_->obj.size() && scene_->obj[i] == move_obj_) ? z + move_off_[2] : z;
+    const float* o = offsetOf(i);
+    return o ? z + o[2] : z;
 }
 
 double SplatRenderer::sortForEye(SortMode mode, const float eye[3]) {
@@ -146,14 +160,15 @@ double SplatRenderer::sortForEye(SortMode mode, const float eye[3]) {
             return 0.0;
         }
         if (!order_stale_ && !order_is_file_) return 0.0;
-        // File order = ascending screen z. Only the moved object's depth changed, and its Gaussians
-        // keep their order among themselves, so merging the two sorted lists gives the full order.
+        // File order = ascending screen z. Only the moved objects' depths changed. Each object's Gaussians keep
+        // their order among themselves (one offset per object), so a stable sort of the moved ones by their new
+        // depth plus a merge with the untouched rest gives the full order.
         const auto t0 = std::chrono::steady_clock::now();
         std::vector<uint32_t> moved, rest;
-        moved.reserve(4096);
+        moved.reserve(8192);
         rest.reserve(count_);
-        for (uint32_t i = 0; i < count_; ++i)
-            ((i < scene_->obj.size() && scene_->obj[i] == move_obj_) ? moved : rest).push_back(i);
+        for (uint32_t i = 0; i < count_; ++i) (offsetOf(i) ? moved : rest).push_back(i);
+        std::stable_sort(moved.begin(), moved.end(), [&](uint32_t a, uint32_t b) { return keyZ(a) < keyZ(b); });
         order_.resize(count_);
         // Ties keep the file rule (stable): the file's own Gaussian first when the keys are equal.
         std::merge(rest.begin(), rest.end(), moved.begin(), moved.end(), order_.begin(),
@@ -174,9 +189,9 @@ double SplatRenderer::sortForEye(SortMode mode, const float eye[3]) {
         // Farthest from the eye first: ascending in -distance^2.
         for (uint32_t i = 0; i < count_; ++i) {
             const float* p = &pos[3 * static_cast<size_t>(i)];
-            const bool mv = move_obj_ > 0 && i < scene_->obj.size() && scene_->obj[i] == move_obj_;
-            const float dx = p[0] + (mv ? move_off_[0] : 0.f) - eye[0], dy = p[1] + (mv ? move_off_[1] : 0.f) - eye[1],
-                        dz = p[2] + (mv ? move_off_[2] : 0.f) - eye[2];
+            const float* o = offsetOf(i);
+            const float dx = p[0] + (o ? o[0] : 0.f) - eye[0], dy = p[1] + (o ? o[1] : 0.f) - eye[1],
+                        dz = p[2] + (o ? o[2] : 0.f) - eye[2];
             keys_[i] = -(dx * dx + dy * dy + dz * dz);
         }
     }
@@ -207,9 +222,8 @@ void SplatRenderer::draw(const RenderParams& p) {
     glUniformMatrix3fv(u_map_from_screen_, 1, GL_FALSE, rot);
     glUniform2f(u_alpha_limits_, p.alpha_min, p.alpha_max);
     glUniform1f(u_color_max_, p.color_max);
-    glUniform1f(u_move_obj_, static_cast<float>(p.move_obj));
-    glUniform3f(u_move_offset_, p.move_offset[0], p.move_offset[1], p.move_offset[2]);
-    glUniform1f(u_move_highlight_, p.move_highlight);
+    glUniform4fv(u_obj_move_, kMaxObjects, &p.obj_move[0][0]);
+    glUniform1fv(u_obj_away_, kMaxObjects, p.obj_away);
 
     glBindVertexArray(vao_);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count_));

@@ -13,6 +13,7 @@
 // The renderer only draws the result: SplatRenderer translates the object's Gaussians by offset().
 #pragma once
 #include <string>
+#include <vector>
 
 #include "eye_input.h"
 #include "scene.h"
@@ -38,6 +39,9 @@ public:
 
     // One touch event. eye = the eye position the current frame is drawn with; screen size in metres.
     void handle(const TouchEvent& e, const float eye[3], float screen_w_m, float screen_h_m, double now);
+    // Where a touch at uv would pick the object (as drawn now, with its offset): true and the ray parameter t of
+    // the hit (smaller = nearer the eye), false if it misses. Used to give a touch to the nearest of several objects.
+    bool pickDistance(const float eye[3], const float uv[2], float screen_w_m, float screen_h_m, float& t) const;
     // Releases the object if no event came for hold_timeout_s (call once per frame).
     void update(double now);
 
@@ -47,6 +51,7 @@ public:
     bool ready() const { return ready_; }
     bool held() const { return held_; }
     int objectId() const { return cfg_.object_id; }
+    unsigned long picks() const { return picks_; }
     const float* offset() const { return offset_; }
     float highlight() const { return held_ ? cfg_.highlight : 0.f; }
     const Box3& restBounds() const { return rest_; }
@@ -61,6 +66,25 @@ public:
     // nothing behind it (away from the viewer) so objects behind it stay. Returns how many were relabelled and
     // the bounds before (for ObjectDragConfig::rest_override).
     static size_t adoptNearby(Scene& scene, int id, float margin_m, float below_m, Box3& before);
+    // Marks the "shadow fillers" of object `id`: Gaussians that belong to no movable object (id 0 or another
+    // static label, not one of `movable`), lie in the column behind the object (its bounds grown by margin_m,
+    // from below_m under its bottom, up to depth_m behind it) and are larger than min_sigma_m. The capture never
+    // saw that space, and training filled it with a few big blurred Gaussians; they get the id `mark` so the
+    // renderer can fade them out once the object is moved away. Returns how many were marked.
+    static size_t markShadowFillers(Scene& scene, int id, const Box3& bounds, const std::vector<int>& movable,
+                                    float margin_m, float below_m, float depth_m, float min_sigma_m, uint16_t mark);
+    // Fills the hole that object `id` left in a repeating background object (`label`, e.g. the keyboard) with a
+    // copy of that background from beside the hole. Along the screen x axis, 1 cm bins of the label's small
+    // Gaussians under the object (bounds grown 1.5 cm) with less than half the label's median density are the
+    // hole; the copy comes from the nearest stretch a whole number of `pitch_m` away (19.05 mm = one keyboard
+    // key, so the copied keys line up) that lies on the label and is well captured. The thin, partly seen label
+    // Gaussians in the hole get `filler_mark` (they fade out once the object is moved away), the copies are
+    // appended with `copy_mark` (they fade in). Call sortByDepth() after the last call. Returns the number of
+    // copies and describes what it did in `log`.
+    static size_t fillHoleByCopy(Scene& scene, const Box3& bounds, int label, float pitch_m, uint16_t filler_mark,
+                                 uint16_t copy_mark, std::string& log);
+    // Restores the back-to-front order (ascending screen z, stable) after Gaussians were appended.
+    static void sortByDepth(Scene& scene);
     // Ray from the eye through the screen point of picture coordinates uv (origin top-left, v down).
     static void touchRay(const float eye[3], const float uv[2], float screen_w_m, float screen_h_m, float dir[3]);
     // Entry parameter t >= 0 of the ray origin + t * dir into the box grown by margin; false if missed.

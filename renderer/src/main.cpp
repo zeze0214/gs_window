@@ -6,6 +6,8 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -105,7 +107,9 @@ Network picture (no display on the board: the frames go to headtrack/touch_view.
   --stream PORT           render without a display and send every frame as JPEG over TCP to the viewer
                           that connects to stream.bind:PORT (default bind 0.0.0.0)   (stream.port)
                           stream.quality = JPEG quality 1-100 (default 80), stream.fps = frame rate
-                          limit (default 30). Needs libturbojpeg.so.0 on the board.
+                          limit (default 60), stream.scale = size of the sent picture relative to the
+                          render size (default 0.75 = 960x540 from 1280x720: faster to compress and
+                          send). Needs libturbojpeg.so.0 on the board.
 
 Stats
   --csv PATH              per-frame CSV                    (stats.csv)
@@ -174,9 +178,11 @@ bool knownKey(const std::string& k) {
         "mock.mouse_m_per_px", "mock.wheel_m_per_step",
         "stats.csv", "stats.jsonl", "stats.udp",
         "interact.touch", "interact.touch_bind", "interact.touch_port", "interact.object_id", "interact.pick_margin_m",
-        "interact.highlight", "interact.hold_timeout_s", "interact.offset", "interact.adopt_nearby",
+        "interact.highlight", "interact.hold_timeout_s", "interact.offset", "interact.adopt_nearby", "interact.objects",
+        "interact.hide_fillers", "interact.filler_min_sigma_m", "interact.filler_depth_m", "interact.fill_copy",
+        "interact.fill_copy_labels", "interact.fill_copy_pitch_m",
         "interact.adopt_margin_m", "interact.adopt_below_m",
-        "stream.port", "stream.bind", "stream.quality", "stream.fps",
+        "stream.port", "stream.bind", "stream.quality", "stream.fps", "stream.scale",
     };
     if (k.rfind("device.", 0) == 0) return true;   // free-form description of the device
     for (const char* key : kKeys)
@@ -998,17 +1004,75 @@ int main(int argc, char** argv) {
     // Object move: the unlabelled Gaussians under and right around the object (the never-seen desk under it,
     // trained to the object's colour) get its id, so no blurred patch stays behind when it is moved. This has to
     // happen before the upload; the drag keeps the object's own bounds from before.
-    Box3 drag_rest;
+    // Movable objects: interact.objects (list of ids), else the single interact.object_id.
+    std::vector<int> object_ids;
+    {
+        const std::vector<double> l = prof.list("interact.objects");
+        if (!l.empty()) {
+            for (double v : l) object_ids.push_back(static_cast<int>(v));
+        } else {
+            object_ids.push_back(static_cast<int>(prof.num("interact.object_id", 6)));
+        }
+        for (size_t a = 0; a < object_ids.size(); ++a) {
+            if (object_ids[a] <= 0 || object_ids[a] >= kMaxObjects) {
+                fprintf(stderr, "error: interact.objects: object ids must be 1..%d\n", kMaxObjects - 1);
+                return 2;
+            }
+            for (size_t b = 0; b < a; ++b)
+                if (object_ids[a] == object_ids[b]) {
+                    fprintf(stderr, "error: interact.objects: object %d is listed twice\n", object_ids[a]);
+                    return 2;
+                }
+        }
+    }
+    std::vector<Box3> drag_rest(object_ids.size());
     {
         const bool moving = prof.boolean("interact.touch", false) || prof.list("interact.offset").size() == 3;
         if (moving && !opt.print_gl && prof.boolean("interact.adopt_nearby", true)) {
-            const int id = static_cast<int>(prof.num("interact.object_id", 6));
             const float margin = static_cast<float>(prof.num("interact.adopt_margin_m", 0.015));
             const float below = static_cast<float>(prof.num("interact.adopt_below_m", 0.02));
-            const size_t n = ObjectDrag::adoptNearby(scene, id, margin, below, drag_rest);
-            if (drag_rest.valid)
-                fprintf(stderr, "object move: %zu unlabelled Gaussians within %.0f mm of object %d (down to %.0f mm under it) "
-                                "move with it (interact.adopt_*)\n", n, margin * 1000.0, id, below * 1000.0);
+            for (size_t k = 0; k < object_ids.size(); ++k) {
+                const size_t n = ObjectDrag::adoptNearby(scene, object_ids[k], margin, below, drag_rest[k]);
+                if (drag_rest[k].valid)
+                    fprintf(stderr, "object move: %zu unlabelled Gaussians within %.0f mm of object %d (down to %.0f mm under "
+                                    "it) move with it (interact.adopt_*)\n", n, margin * 1000.0, object_ids[k], below * 1000.0);
+            }
+        }
+        // The space behind each object was never seen; training filled it with a few big blurred Gaussians that
+        // show as a bright smudge once the object is moved away. Mark them so they fade out then.
+        if (moving && !opt.print_gl && prof.boolean("interact.hide_fillers", true)) {
+            const float min_sigma = static_cast<float>(prof.num("interact.filler_min_sigma_m", 0.008));
+            const float depth = static_cast<float>(prof.num("interact.filler_depth_m", 0.25));
+            for (size_t k = 0; k < object_ids.size(); ++k) {
+                Box3 b = drag_rest[k];
+                if (!b.valid && !ObjectDrag::objectBounds(scene, object_ids[k], b)) continue;
+                const size_t n = ObjectDrag::markShadowFillers(scene, object_ids[k], b, object_ids, 0.015f, 0.02f, depth,
+                                                               min_sigma, static_cast<uint16_t>(kFillerBase + object_ids[k]));
+                fprintf(stderr, "object move: %zu blurred Gaussians (> %.0f mm) in the %.0f cm behind object %d fade out "
+                                "when it is moved away (interact.hide_fillers)\n", n, min_sigma * 1000.0, depth * 100.0,
+                        object_ids[k]);
+            }
+        }
+        // A repeating background (the keyboard) that an object hid during the capture: fill its hole with a copy of
+        // the background beside it, shown once the object is moved away.
+        if (moving && !opt.print_gl && prof.boolean("interact.fill_copy", true)) {
+            std::vector<double> labels = prof.list("interact.fill_copy_labels");
+            if (!prof.has("interact.fill_copy_labels")) labels = {2.0};   // 2 = keyboard (2026-11-13 map)
+            const float pitch = static_cast<float>(prof.num("interact.fill_copy_pitch_m", 0.01905));
+            size_t total = 0;
+            for (size_t k = 0; k < object_ids.size(); ++k) {
+                Box3 b = drag_rest[k];
+                if (!b.valid && !ObjectDrag::objectBounds(scene, object_ids[k], b)) continue;
+                for (double l : labels) {
+                    std::string log;
+                    const size_t n = ObjectDrag::fillHoleByCopy(scene, b, static_cast<int>(l), pitch,
+                                                                static_cast<uint16_t>(kFillerBase + object_ids[k]),
+                                                                static_cast<uint16_t>(kCopyBase + object_ids[k]), log);
+                    if (n) fprintf(stderr, "object move: behind object %d: %s (interact.fill_copy)\n", object_ids[k], log.c_str());
+                    total += n;
+                }
+            }
+            if (total) ObjectDrag::sortByDepth(scene);
         }
     }
 
@@ -1055,46 +1119,108 @@ int main(int argc, char** argv) {
     };
 
     // ------------------------------------------------------------ object move (touch drag)
-    ObjectDrag drag;
+    // One ObjectDrag per movable object. A touch goes to the object the finger's ray hits first (nearest the eye);
+    // moves and the release go to the object being held. --move-object places the first object of the list.
+    std::vector<ObjectDrag> drags;
+    int active_drag = -1;            // index into drags of the object being held, -1 = none
+    unsigned long drag_misses = 0;   // touches that hit no object
     const bool touch_on = prof.boolean("interact.touch", false);
     std::vector<double> fixed_offset;
     const bool have_offset = listN("interact.offset", 3, fixed_offset);
     if (prof.has("interact.offset") && !have_offset) return 2;
     if (touch_on || have_offset) {
-        ObjectDragConfig dc;
-        dc.object_id = static_cast<int>(prof.num("interact.object_id", dc.object_id));
-        dc.pick_margin_m = static_cast<float>(prof.num("interact.pick_margin_m", dc.pick_margin_m));
-        dc.highlight = static_cast<float>(prof.num("interact.highlight", dc.highlight));
-        dc.hold_timeout_s = static_cast<float>(prof.num("interact.hold_timeout_s", dc.hold_timeout_s));
-        if (drag_rest.valid) dc.rest_override = drag_rest;   // the object's own bounds, before adoptNearby
-        if (configBad()) return 2;
-        if (!drag.init(scene, dc, err)) {
-            fprintf(stderr, "error: object move: %s\n", err.c_str());
+        for (size_t k = 0; k < object_ids.size(); ++k) {
+            ObjectDragConfig dc;
+            dc.object_id = object_ids[k];
+            dc.pick_margin_m = static_cast<float>(prof.num("interact.pick_margin_m", dc.pick_margin_m));
+            dc.highlight = static_cast<float>(prof.num("interact.highlight", dc.highlight));
+            dc.hold_timeout_s = static_cast<float>(prof.num("interact.hold_timeout_s", dc.hold_timeout_s));
+            if (drag_rest[k].valid) dc.rest_override = drag_rest[k];   // the object's own bounds, before adoptNearby
+            if (configBad()) return 2;
+            ObjectDrag d;
+            if (!d.init(scene, dc, err)) {
+                if (object_ids.size() == 1) {
+                    fprintf(stderr, "error: object move: %s\n", err.c_str());
+                    return 2;
+                }
+                fprintf(stderr, "warning: object move: %s; it cannot be moved\n", err.c_str());
+                continue;
+            }
+            if (have_offset && drags.empty()) {
+                const float o[3] = {static_cast<float>(fixed_offset[0]), static_cast<float>(fixed_offset[1]),
+                                    static_cast<float>(fixed_offset[2])};
+                d.setOffset(o);
+            }
+            const Box3& bb = d.restBounds();
+            fprintf(stderr, "object move: object %d, box (%.3f %.3f %.3f)..(%.3f %.3f %.3f) m (screen frame)%s\n", d.objectId(),
+                    bb.lo[0], bb.lo[1], bb.lo[2], bb.hi[0], bb.hi[1], bb.hi[2],
+                    (have_offset && drags.empty()) ? fmt(", offset (%.3f %.3f %.3f) m", d.offset()[0], d.offset()[1], d.offset()[2]).c_str() : "");
+            drags.push_back(d);
+        }
+        if (drags.empty()) {
+            fprintf(stderr, "error: object move: none of the objects in interact.objects is in the scene\n");
             return 2;
         }
-        if (have_offset) {
-            const float o[3] = {static_cast<float>(fixed_offset[0]), static_cast<float>(fixed_offset[1]),
-                                static_cast<float>(fixed_offset[2])};
-            drag.setOffset(o);
-        }
-        const Box3& b = drag.restBounds();
-        fprintf(stderr, "object move: object %d, box (%.3f %.3f %.3f)..(%.3f %.3f %.3f) m (screen frame)%s\n", drag.objectId(),
-                b.lo[0], b.lo[1], b.lo[2], b.hi[0], b.hi[1], b.hi[2],
-                have_offset ? fmt(", offset (%.3f %.3f %.3f) m", drag.offset()[0], drag.offset()[1], drag.offset()[2]).c_str() : "");
     }
-    // The shader takes the newest offset every frame. The draw order (the moved object merged in at its
-    // new depth) is rebuilt only when its depth changed by > 2 mm while held, and exactly on release.
-    float sorted_offset[3] = {0, 0, 0};
+    // The shader takes the newest offsets every frame. The draw order (moved objects merged in at their new depth)
+    // is rebuilt only when a held object's depth changed by > 2 mm, and exactly on release.
+    std::vector<std::array<float, 3>> sorted_offset(drags.size(), std::array<float, 3>{0.f, 0.f, 0.f});
     auto applyDrag = [&]() {
-        if (!drag.ready()) return;
-        const float* o = drag.offset();
-        rp.move_obj = drag.objectId();
-        for (int i = 0; i < 3; ++i) rp.move_offset[i] = o[i];
-        rp.move_highlight = drag.highlight();
-        if (!drag.held() || std::fabs(o[2] - sorted_offset[2]) > 0.002f) {
-            for (int i = 0; i < 3; ++i) sorted_offset[i] = o[i];
-            renderer.setMovedObject(drag.objectId(), sorted_offset);
+        for (size_t k = 0; k < drags.size(); ++k) {
+            const ObjectDrag& d = drags[k];
+            if (!d.ready()) continue;
+            const float* o = d.offset();
+            float* row = rp.obj_move[d.objectId()];
+            for (int i = 0; i < 3; ++i) row[i] = o[i];
+            row[3] = d.highlight();
+            // Its shadow fillers fade out over the first 3 cm of moving it away.
+            const float dist = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
+            rp.obj_away[d.objectId()] = std::min(1.f, dist / 0.03f);
+            if (!d.held() || std::fabs(o[2] - sorted_offset[k][2]) > 0.002f) {
+                for (int i = 0; i < 3; ++i) sorted_offset[k][i] = o[i];
+                renderer.setObjectOffset(d.objectId(), sorted_offset[k].data());
+            }
         }
+    };
+    auto handleTouch = [&](const TouchEvent& te, const float eye[3], double now) {
+        if (te.phase == TouchEvent::kDown) {
+            int best = -1;
+            float best_t = 0.f;
+            for (size_t k = 0; k < drags.size(); ++k) {
+                float t = 0.f;
+                if (drags[k].pickDistance(eye, te.uv, screen_w_m, screen_h_m, t) && (best < 0 || t < best_t)) {
+                    best = static_cast<int>(k);
+                    best_t = t;
+                }
+            }
+            if (active_drag >= 0 && active_drag != best) {   // a new finger-down without an up: let go of the old one
+                TouchEvent up = te;
+                up.phase = TouchEvent::kUp;
+                drags[active_drag].handle(up, eye, screen_w_m, screen_h_m, now);
+            }
+            active_drag = best;
+            if (best >= 0) drags[best].handle(te, eye, screen_w_m, screen_h_m, now);
+            else ++drag_misses;
+        } else if (te.phase == TouchEvent::kReset) {
+            for (ObjectDrag& d : drags) d.handle(te, eye, screen_w_m, screen_h_m, now);
+            active_drag = -1;
+        } else if (active_drag >= 0) {
+            drags[active_drag].handle(te, eye, screen_w_m, screen_h_m, now);
+            if (te.phase == TouchEvent::kUp) active_drag = -1;
+        }
+    };
+    auto dragStatus = [&]() -> std::string {
+        if (active_drag >= 0) return drags[active_drag].status();
+        std::string ids;
+        int moved = 0;
+        unsigned long picks = 0;
+        for (const ObjectDrag& d : drags) {
+            ids += (ids.empty() ? "" : ",") + std::to_string(d.objectId());
+            const float* o = d.offset();
+            if (o[0] != 0.f || o[1] != 0.f || o[2] != 0.f) ++moved;
+            picks += d.picks();
+        }
+        return fmt("objects %s movable, %d moved  picks %lu misses %lu", ids.c_str(), moved, picks, drag_misses);
     };
     applyDrag();
 
@@ -1271,19 +1397,34 @@ int main(int argc, char** argv) {
             fprintf(stderr, "error: touch input: %s\n", err.c_str());
             return 3;
         }
-        fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), drag.status().c_str());
+        fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), dragStatus().c_str());
     }
 
     std::unique_ptr<FrameStreamer> streamer;
     std::vector<uint8_t> stream_buf;
     double stream_period = 0;
+    ColorTarget stream_small;        // the picture scaled down by stream.scale (GPU blit), if < 1
+    int stream_w = rw, stream_h = rh;
     if (stream_on) {
-        const double fps = prof.num("stream.fps", 30.0);
+        const double fps = prof.num("stream.fps", 60.0);
         const int quality = static_cast<int>(prof.num("stream.quality", 80));
         const std::string bind = prof.str("stream.bind", "0.0.0.0");
+        const double scale = prof.num("stream.scale", 0.75);
         if (!(fps > 0 && fps <= 240)) {
             fprintf(stderr, "error: stream.fps must be in (0, 240]\n");
             return 2;
+        }
+        if (!(scale >= 0.1 && scale <= 1.0)) {
+            fprintf(stderr, "error: stream.scale must be in [0.1, 1]\n");
+            return 2;
+        }
+        stream_w = std::max(16, static_cast<int>(std::lround(rw * scale / 2.0)) * 2);   // even sizes for 4:2:0 JPEG
+        stream_h = std::max(16, static_cast<int>(std::lround(rh * scale / 2.0)) * 2);
+        if (stream_w != rw || stream_h != rh) {
+            if (!stream_small.create(stream_w, stream_h, GL_RGBA8, err)) {
+                fprintf(stderr, "error: stream.scale: %s\n", err.c_str());
+                return 3;
+            }
         }
         streamer = std::make_unique<FrameStreamer>();
         if (!streamer->start(bind, stream_port, quality, err)) {
@@ -1291,9 +1432,9 @@ int main(int argc, char** argv) {
             return 3;
         }
         stream_period = 1.0 / fps;
-        fprintf(stderr, "stream: %dx%d JPEG q%d, up to %.0f fps, waiting for a viewer on %s:%d "
+        fprintf(stderr, "stream: %dx%d JPEG q%d (rendered %dx%d), up to %.0f fps, waiting for a viewer on %s:%d "
                         "(laptop: python touch_view.py --stream <this board>)\n",
-                rw, rh, quality, fps, bind.c_str(), stream_port);
+                stream_w, stream_h, quality, rw, rh, fps, bind.c_str(), stream_port);
     }
 
     StatsRecorder recorder;
@@ -1377,8 +1518,9 @@ int main(int argc, char** argv) {
         if (touch) {   // touches are turned into rays from the eye this frame is drawn with
             touch_events.clear();
             touch->poll(touch_events);
-            for (const TouchEvent& te : touch_events) drag.handle(te, es.eye, screen_w_m, screen_h_m, t0 - t_start);
-            drag.update(t0 - t_start);
+            for (const TouchEvent& te : touch_events) handleTouch(te, es.eye, t0 - t_start);
+            for (ObjectDrag& d : drags) d.update(t0 - t_start);
+            if (active_drag >= 0 && !drags[active_drag].held()) active_drag = -1;   // released by the hold timeout
             applyDrag();
         }
 
@@ -1400,7 +1542,7 @@ int main(int argc, char** argv) {
             lines.push_back(fmt("input %s%s%s", es.tracking ? "TRACKING" : fmt(es.returning ? "RETURN to the start view (no face for %.1f s)" : "HOLD (no valid sample for %.1f s)", es.sample_age_s > 99 ? 99.0 : es.sample_age_s).c_str(),
                                 es.limited ? "  LIMIT (eye_volume_max soft stop)" : "",
                                 safety.clampActive() ? "" : "  !! EYE LIMIT OFF (no eye_volume_max) !!"));
-            if (touch) lines.push_back("touch " + touch->status() + "  " + drag.status());
+            if (touch) lines.push_back("touch " + touch->status() + "  " + dragStatus());
             if (streamer) lines.push_back("stream " + streamer->status());
             if (!hidden && (rw != draw_w || rh != draw_h)) lines.push_back(fmt("render %dx%d scaled to display %dx%d", rw, rh, draw_w, draw_h));
             hud.draw(lines, rw, rh, hud_scale);
@@ -1414,7 +1556,21 @@ int main(int argc, char** argv) {
         gpu.end();
         const double t1 = nowSeconds();
         if (streamer && streamer->connected()) {   // read back (waits for the GPU) and hand over to the encoder
-            if (target.readRgba8(stream_buf)) streamer->submit(stream_buf, rw, rh);
+            GLuint src = target.fbo;
+            if (stream_small.fbo) {   // scale down on the GPU: less to read back, compress and send
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, target.fbo);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, stream_small.fbo);
+                glBlitFramebuffer(0, 0, rw, rh, 0, 0, stream_w, stream_h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                src = stream_small.fbo;
+            }
+            // Rows stay bottom-up as GL gives them; the JPEG encoder flips them for free.
+            stream_buf.resize(static_cast<size_t>(stream_w) * stream_h * 4);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, src);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, stream_w, stream_h, GL_RGBA, GL_UNSIGNED_BYTE, stream_buf.data());
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (glGetError() == GL_NO_ERROR) streamer->submit(stream_buf, stream_w, stream_h, true, nowSeconds() - t0);
         }
         if (hidden) glFinish();   // no swap on a hidden window: wait for the GPU so the timing is meaningful
         else platform->swap();
@@ -1467,7 +1623,7 @@ int main(int argc, char** argv) {
         while (gpu.poll(gf, gms)) recorder.resolveGpu(gf, gms);
     }
     recorder.flush(true);
-    if (touch) fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), drag.status().c_str());
+    if (touch) fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), dragStatus().c_str());
     if (streamer) fprintf(stderr, "stream: %s\n", streamer->status().c_str());
 
     if (!opt.screenshot.empty()) {

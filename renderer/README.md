@@ -301,10 +301,10 @@ In the code this is `gsw::EyeSample`; every source implements `gsw::EyeSource::p
 
 ## Object move (touch drag)
 
-One object of the map (default: object 6, `rubik_pi_box_upright`) can be dragged along the desk by
-touching the screen. Built for the setup where a laptop with a touchscreen shows the board's HDMI
-picture through a USB capture dongle: `headtrack/touch_view.py` shows the picture full screen and sends
-the taps to the renderer.
+Objects of the map can be dragged along the desk by touching the screen: `interact.objects`, default
+`[6, 4, 5, 10]` = Rubik Pi box, green scarf, coffee cup, black cat figure (2026-11-13 map). Built for the
+setup where a laptop with a touchscreen is the window: `headtrack/touch_view.py` shows the board's
+picture full screen (network stream or HDMI capture card) and sends the taps to the renderer.
 
 * Enable with `--touch` (or `interact.touch: true`); `run_demo.sh` does this unless `TOUCH=0`, bound to
   all interfaces. Settings: `interact.*` in `device_profile.yaml`.
@@ -312,18 +312,32 @@ the taps to the renderer.
   `{"touch": "down" | "move" | "up", "uv": [u, v]}` (u, v in [0, 1] of the picture, origin top-left)
   or `{"touch": "reset"}`. Every datagram is used, in arrival order. `bad=` on the HUD counts rejects.
 * Picking: the tap becomes a ray from the current eye through that point of the screen (screen size
-  from the profile, so it must be the laptop's display size). If the ray hits the object's box (1..99 %
-  bounds of its Gaussians, grown by `interact.pick_margin_m`), the object is held and brightened.
+  from the profile, so it must be the laptop's display size). Of the objects whose box (1..99 % bounds of
+  their Gaussians, grown by `interact.pick_margin_m`) the ray hits, the nearest is held and brightened
+  (the cat stands behind the box: move the box first). `r` in `touch_view.py` puts all objects back.
 * Dragging ("option B"): the object moves by how far the finger moved, measured on a horizontal plane
   (map up) at the height where the ray entered the box, both rays from the current eye. Moving the
   head while holding the object does not move it. It stays inside the map's bounding box and behind
   the screen plane; one message moves it at most 15 cm. Held with no message for
   `interact.hold_timeout_s` (1 s) = released (`touch_view.py` re-sends while the finger is down).
-* Drawing: the object's Gaussians get a per-instance object id (attribute 8) and the vertex shader adds
-  the offset to their centres (a translation leaves the covariance unchanged), so the cost is one
-  compare per Gaussian. Known limits: the place the object stood shows a hole (the desk under it was
-  never seen); sides the capture never saw look thin; the order stays the offline back-to-front sort,
-  so a box dragged far can blend wrongly with objects it passes.
+* Drawing: every Gaussian carries its object id (attribute 8); the vertex shader adds that object's offset
+  (`u_obj_move[id]`, one row per id) to its centre (a translation leaves the covariance unchanged). When a
+  moved object's depth changes, its Gaussians are merged back into the back-to-front order at their new
+  depth (stable sort of the moved ones + merge with the untouched rest).
+* What the capture never saw, and how it is hidden when an object is moved away:
+  * the desk right under an object, trained to the object's colour: unlabelled Gaussians within
+    `interact.adopt_margin_m` (15 mm) of it and `interact.adopt_below_m` (20 mm) under it move with it;
+  * the space behind it, filled by training with a few big blurred Gaussians (a bright smudge): the
+    ones larger than `interact.filler_min_sigma_m` (8 mm) in the `interact.filler_depth_m` (25 cm)
+    behind it fade out over the first 3 cm of moving it (`interact.hide_fillers`);
+  * a hole in a repeating background (`interact.fill_copy_labels`, the keyboard): along x, 1 cm bins
+    under the object with less than half the background's median density are filled with a copy of the
+    background a whole number of `interact.fill_copy_pitch_m` (19.05 mm = one key) to the side, so the
+    keys line up; the copies fade in and the thin original fades out as the object moves away. The cup
+    leaves a 7 cm hole; it is filled from 5 keys to the right.
+  With nothing moved the picture is unchanged (checked: max pixel difference 0). Known limits: copied
+  keys are copies, not the real keys; the desk under an object stays a darker patch; sides the capture
+  never saw look thin; objects pass through each other.
 * Offscreen checks: `--move-object DX DY DZ` draws the object moved (screen frame, metres).
 
 ## Network picture (no display on the board)
@@ -333,18 +347,26 @@ EGL context, FBO) and sends every frame to a viewer on another machine: `headtra
 --stream <board>` shows it full screen on a laptop, which is then the window, and sends touches back.
 No capture card is needed; the cost is delay.
 
-* Per frame: `glReadPixels` of the FBO (HUD included), then a worker thread compresses it to JPEG with
-  libturbojpeg (`libturbojpeg.so.0`, loaded with `dlopen`, so it is not a build dependency; Ubuntu
-  package `libturbojpeg`) and sends it over TCP (`TCP_NODELAY`).
-* Message: `"GSWF"`, u32 JPEG bytes, u16 width, u16 height, u32 frame number (little-endian), then the
-  JPEG. The board listens on `stream.bind:stream.port`; one viewer at a time, a new connection replaces
-  the old one. Only the newest frame is kept, so a slow link drops frames instead of building a queue.
-  Nothing is read back while no viewer is connected.
-* There is no vsync without a display, so the loop is paced to `stream.fps` (30). `stream.quality` = JPEG
-  quality (80). The HUD line `stream` shows the viewer, frames sent / dropped, size, encode and send time.
-* Measured on the Rubik Pi 3 (2026-11-23, Wi-Fi, 1280x720, q80, bench path): 29.3 fps at the laptop,
-  ~114 KB/frame (~27 Mbit/s), JPEG encode ~17.5 ms on the board, decode ~4 ms on the laptop, frame
-  gaps median 34 ms / p95 42 ms. Estimated added delay compared with HDMI: about 30-50 ms.
+* Per frame: the FBO (HUD included) is scaled down on the GPU by `stream.scale` (0.75: 960x540), read
+  back with `glReadPixels` (rows left bottom-up, the encoder flips them), then a worker thread compresses
+  it to JPEG with libturbojpeg (`libturbojpeg.so.0`, loaded with `dlopen`, so it is not a build
+  dependency; Ubuntu package `libturbojpeg`) and sends it over TCP (`TCP_NODELAY`).
+* Message (little-endian): `"GSW2"`, u32 JPEG bytes, u16 width, u16 height, u32 frame number, u32 age_us
+  (frame start, when the eye position was taken, to sending), u32 encode_us, then the JPEG. The board
+  listens on `stream.bind:stream.port`; one viewer at a time, a new connection replaces the old one.
+  Only the newest frame is kept, so a slow link drops frames instead of building a queue. Nothing is
+  read back while no viewer is connected. `touch_view.py` also reads the older 16-byte `"GSWF"` header.
+* There is no vsync without a display, so the loop is paced to `stream.fps` (60). `stream.quality` = JPEG
+  quality (80). The HUD line `stream` shows the viewer, frames sent / dropped, size, encode and send time
+  and the frame's age when sent; `touch_view.py` prints the delay split into board, transfer, decode and
+  show time every 2 s.
+* Measured on the Rubik Pi 3 over Wi-Fi (2026-11-25, bench path, q80; three alternating runs each), from
+  frame start to decoded on the laptop:
+  * 1280x720 at 30 fps (the old default): 26-29 fps, 102 KB/frame, JPEG 17 ms, median 53-62 ms;
+  * 960x540 at 60 fps (`stream.scale` 0.75, the default): 40-48 fps, 64 KB/frame, JPEG 10 ms, median
+    39-47 ms. The renderer also starts a new frame twice as often, so a new eye position or touch waits
+    less before it is drawn.
+  Wi-Fi transfer (10-28 ms per frame) varies most; a cable or an HDMI display removes it.
 * `screen.width_m` / `height_m` must be the laptop's display size, and the webcam sits on the laptop lid
   (still plugged into the board).
 

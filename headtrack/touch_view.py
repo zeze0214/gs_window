@@ -60,18 +60,20 @@ class TouchSender:
             self.sent += 1
         except OSError:   # e.g. not connected to the board's network yet: keep going
             self.errors += 1
-        self.last_send = time.monotonic()
+        self.last_send = time.perf_counter()
 
     def keepalive(self):
-        if self.down and time.monotonic() - self.last_send > KEEPALIVE_S:
+        if self.down and time.perf_counter() - self.last_send > KEEPALIVE_S:
             self.send("move", self.uv)
 
 
 class StreamReceiver:
     """Frames from the renderer's network picture output (renderer --stream PORT, run_demo.sh OUTPUT=stream).
 
-    Per frame: "GSWF" u32 jpeg_bytes u16 width u16 height u32 frame_number, then the JPEG (little-endian).
-    A background thread keeps only the newest decoded frame and reconnects when the board restarts."""
+    Per frame (little-endian): "GSW2" u32 jpeg_bytes u16 width u16 height u32 frame_number u32 age_us
+    u32 encode_us, then the JPEG (age = board time from taking the eye position to sending). The older
+    16-byte "GSWF" header (no timing) is still read. A background thread keeps only the newest decoded frame
+    and reconnects when the board restarts."""
 
     def __init__(self, host: str, port: int):
         self.addr = (host, port)
@@ -81,6 +83,9 @@ class StreamReceiver:
         self.state = f"connecting to {host}:{port}"
         self.stop = False
         self.bytes = 0
+        self.t_ready = 0.0      # monotonic time the newest frame was decoded
+        # timing sums since the last report [ms]: board (frame start -> sent), transfer, decode; frame count
+        self.timing = [0.0, 0.0, 0.0, 0]
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -106,19 +111,32 @@ class StreamReceiver:
                     self.state = f"connected to {self.addr[0]}:{self.addr[1]}"
                     while not self.stop:
                         hdr = self._read(sock, 16)
-                        if hdr[:4] != b"GSWF":
+                        t_first = time.perf_counter()
+                        if hdr[:4] == b"GSW2":
+                            age_us, _enc_us = struct.unpack("<II", self._read(sock, 8))
+                        elif hdr[:4] == b"GSWF":
+                            age_us = 0
+                        else:
                             raise ConnectionError("not a gs_window picture stream")
                         size, w, h, _num = struct.unpack("<IHHI", hdr[4:])
                         if size > 16 * 1024 * 1024:
                             raise ConnectionError("frame too large")
                         data = self._read(sock, size)
+                        t_data = time.perf_counter()
                         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                        t_dec = time.perf_counter()
                         if img is None:
                             continue
                         with self.lock:
                             self.frame = img
                             self.seq += 1
                             self.bytes += size
+                            self.t_ready = t_dec
+                            tm = self.timing
+                            tm[0] += age_us / 1000.0
+                            tm[1] += (t_data - t_first) * 1000.0
+                            tm[2] += (t_dec - t_data) * 1000.0
+                            tm[3] += 1
             except (OSError, ConnectionError) as e:
                 self.state = f"no picture from {self.addr[0]}:{self.addr[1]} ({e}); retrying"
                 time.sleep(1.0)
@@ -242,7 +260,9 @@ def main():
 
     frame = test_pattern(w, h) if cap is None and receiver is None else None
     misses = 0
-    shown_seq, report_t, report_seq, report_bytes = 0, time.monotonic(), 0, 0
+    shown_seq, report_t, report_seq, report_bytes = 0, time.perf_counter(), 0, 0
+    show_wait = [0.0, 0]          # time from decoded to shown [ms], frames
+    frame_ready = time.perf_counter()
     try:
         while True:
             if receiver is not None:
@@ -259,13 +279,23 @@ def main():
                     continue
                 else:
                     frame, shown_seq = img, seq
-                now = time.monotonic()
+                    frame_ready = receiver.t_ready
+                now = time.perf_counter()
                 if now - report_t >= 2.0:
                     with receiver.lock:
                         total = receiver.bytes
+                        tm = receiver.timing[:]
+                        receiver.timing = [0.0, 0.0, 0.0, 0]
                     n = receiver.seq - report_seq
                     if n:
-                        print(f"picture: {n / (now - report_t):.1f} fps, {(total - report_bytes) / n / 1024:.0f} KB/frame")
+                        line = f"picture: {n / (now - report_t):.1f} fps, {(total - report_bytes) / n / 1024:.0f} KB/frame"
+                        if tm[3] and tm[0] > 0:
+                            board, xfer, dec = tm[0] / tm[3], tm[1] / tm[3], tm[2] / tm[3]
+                            shw = show_wait[0] / show_wait[1] if show_wait[1] else 0.0
+                            line += (f"  | delay ms: board {board:.0f} + transfer {xfer:.0f} + decode {dec:.0f} + show {shw:.0f}"
+                                     f" = {board + xfer + dec + shw:.0f} (+ Wi-Fi one way)")
+                        print(line)
+                    show_wait = [0.0, 0]
                     report_t, report_seq, report_bytes = now, receiver.seq, total
             elif cap is not None:
                 ok, img = cap.read()
@@ -286,6 +316,9 @@ def main():
             cv2.imshow(WINDOW, shown)
             sender.keepalive()
             key = cv2.waitKey(1) & 0xFF
+            if receiver is not None and receiver.frame is not None and shown_seq:
+                show_wait[0] += (time.perf_counter() - frame_ready) * 1000.0
+                show_wait[1] += 1
             if key in (ord("q"), 27):
                 break
             if key != 255:
