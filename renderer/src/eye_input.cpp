@@ -502,8 +502,9 @@ bool parseTouchJson(const char* text, TouchEvent& out) {
     else if (phase == "move") e.phase = TouchEvent::kMove;
     else if (phase == "up") e.phase = TouchEvent::kUp;
     else if (phase == "reset") e.phase = TouchEvent::kReset;
+    else if (phase == "game") e.phase = TouchEvent::kGame;
     else return false;
-    if (e.phase != TouchEvent::kReset) {
+    if (e.phase != TouchEvent::kReset && e.phase != TouchEvent::kGame) {
         // uv must be finite; slightly outside [0, 1] is allowed (finger on the bezel), far outside is not.
         if (!have_uv || !std::isfinite(uv[0]) || !std::isfinite(uv[1]) || std::fabs(uv[0] - 0.5f) > 1.f ||
             std::fabs(uv[1] - 0.5f) > 1.f)

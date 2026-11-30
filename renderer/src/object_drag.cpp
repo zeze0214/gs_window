@@ -297,6 +297,8 @@ void ObjectDrag::handle(const TouchEvent& e, const float eye[3], float screen_w_
     if (!ready_) return;
     last_event_t_ = now;
     switch (e.phase) {
+        case TouchEvent::kGame:   // the mini-game switch is handled in main.cpp
+            return;
         case TouchEvent::kReset:
             held_ = false;
             for (float& o : offset_) o = 0.f;

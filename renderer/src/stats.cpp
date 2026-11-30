@@ -78,12 +78,12 @@ std::string statsToJson(const FrameStats& s) {
              "{\"type\":\"gsw_frame\",\"frame\":%llu,\"t\":%.6f,\"frame_ms\":%.3f,\"cpu_ms\":%.3f,\"sort_ms\":%.3f,"
              "\"swap_ms\":%.3f,\"gpu_ms\":%.3f,\"gpu_frame\":%lld,\"fps\":%.2f,\"eye\":[%.5f,%.5f,%.5f],"
              "\"eye_raw\":[%.5f,%.5f,%.5f],\"eye_map\":[%.5f,%.5f,%.5f],\"eye_t\":%.6f,\"tracking\":%s,\"limited\":%s,"
-             "\"gaussians\":%u,\"size\":[%d,%d]}",
+             "\"gaussians\":%u,\"size\":[%d,%d]",
              static_cast<unsigned long long>(s.frame), s.t, s.frame_ms, s.cpu_ms, s.sort_ms, s.swap_ms, s.gpu_ms,
              s.gpu_frame, s.fps, s.eye[0], s.eye[1], s.eye[2], s.eye_raw[0], s.eye_raw[1], s.eye_raw[2], s.eye_map[0],
              s.eye_map[1], s.eye_map[2], s.eye_t, s.tracking ? "true" : "false", s.limited ? "true" : "false", s.gaussians,
              s.width, s.height);
-    return b;
+    return std::string(b) + s.extra + "}";
 }
 
 namespace {

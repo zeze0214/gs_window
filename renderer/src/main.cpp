@@ -23,6 +23,8 @@
 
 #include "eye_input.h"
 #include "frame_stream.h"
+#include "cat_visibility.h"
+#include "game.h"
 #include "gl_util.h"
 #include "hud.h"
 #include "object_drag.h"
@@ -97,6 +99,12 @@ Object move (drag an object of the map, e.g. the Rubik Pi box, by touching the s
                           (default 6 = rubik_pi_box_upright); the object moves only when the finger moves
   --move-object DX DY DZ  draw object interact.object_id moved by (DX, DY, DZ) m in the screen frame
                           (offscreen checks; clamped like a drag)       (interact.offset)
+  --game                  start with the mini-game "find the cat" on (game.enabled; needs --touch). The cat
+                          (game.cat_object) hides behind another object; lean to look behind it or drag
+                          it away, then tap the cat (it sneaks to a new hiding place every few seconds and
+                          when it has been seen): SUCCESS and the time it took. The next tap starts a
+                          3 s count (game.countdown_s) and the cat hides again. touch_view.py s (desktop key g) =
+                          game on / off.
 
 Scene scale (the whole map on a smaller screen)
   --scene-scale K         show the map at K times its real size (render.scene_scale, default 1). K < 1 =
@@ -115,6 +123,10 @@ Stats
   --csv PATH              per-frame CSV                    (stats.csv)
   --stats-jsonl PATH      per-frame JSON lines, "-" = stdout (stats.jsonl)
   --stats-udp HOST:PORT   per-frame JSON datagram (PROPOSAL) (stats.udp)
+  --audience-scene PATH   write the scene as the renderer draws it (map frame, with the object id of every
+                          Gaussian) for the audience view, which then shows dragged objects and the cat of
+                          the mini-game where they are (stats.audience_scene; run_demo.sh: ../audience/
+                          scene_live.bin). The moves themselves go out with --stats-udp.
 )";
 
 struct Job {
@@ -176,12 +188,14 @@ bool knownKey(const std::string& k) {
         "eye.udp_port",
         "mock.trajectory_period_s", "mock.trajectory_overshoot", "mock.bench_cycle_frames", "mock.key_speed_m_s",
         "mock.mouse_m_per_px", "mock.wheel_m_per_step",
-        "stats.csv", "stats.jsonl", "stats.udp",
+        "stats.csv", "stats.jsonl", "stats.udp", "stats.audience_scene",
         "interact.touch", "interact.touch_bind", "interact.touch_port", "interact.object_id", "interact.pick_margin_m",
         "interact.highlight", "interact.hold_timeout_s", "interact.offset", "interact.adopt_nearby", "interact.objects",
         "interact.hide_fillers", "interact.filler_min_sigma_m", "interact.filler_depth_m", "interact.fill_copy",
         "interact.fill_copy_labels", "interact.fill_copy_pitch_m",
         "interact.adopt_margin_m", "interact.adopt_below_m",
+        "game.enabled", "game.cat_object", "game.spots", "game.countdown_s", "game.seed", "game.move_every_s",
+        "game.flee_after_s", "game.run_speed_m_s", "game.keep_off", "game.ears_ok",
         "stream.port", "stream.bind", "stream.quality", "stream.fps", "stream.scale",
     };
     if (k.rfind("device.", 0) == 0) return true;   // free-form description of the device
@@ -240,7 +254,9 @@ bool parseArgs(int argc, char** argv, Options& o, std::string& err) {
         else if (a == "--csv") { if (!need(i, 1)) return false; set("stats.csv", argv[++i]); }
         else if (a == "--stats-jsonl") { if (!need(i, 1)) return false; set("stats.jsonl", argv[++i]); }
         else if (a == "--stats-udp") { if (!need(i, 1)) return false; set("stats.udp", argv[++i]); }
+        else if (a == "--audience-scene") { if (!need(i, 1)) return false; set("stats.audience_scene", argv[++i]); }
         else if (a == "--touch") set("interact.touch", "true");
+        else if (a == "--game") set("game.enabled", "true");
         else if (a == "--scene-scale") { if (!need(i, 1)) return false; set("render.scene_scale", argv[++i]); }
         else if (a == "--stream") { if (!need(i, 1)) return false; set("stream.port", argv[++i]); }
         else if (a == "--move-object") {
@@ -600,6 +616,59 @@ int selfTest() {
         check(!parseTouchJson("{\"touch\":\"move\",\"uv\":[0.5,0.5,1]}", te), "touch JSON uv needs exactly two numbers");
         check(!parseTouchJson("{\"touch\":\"move\",\"uv\":[9,0.5]}", te), "touch JSON rejects uv far outside the picture");
         check(!parseTouchJson("{\"uv\":[0.5,0.5]}", te), "touch JSON needs touch");
+        check(parseTouchJson("{\"touch\":\"game\"}", te) && te.phase == TouchEvent::kGame, "touch JSON game switch without uv");
+    }
+
+    // mini-game "find the cat": ready -> count -> seek -> found -> count -> ...
+    {
+        HideSeekConfig gc;
+        gc.spots = {{0.1f, 0.f, 0.f}, {0.2f, 0.f, 0.f}, {0.3f, 0.f, 0.f}};
+        gc.seed = 7;
+        HideSeekGame g;
+        g.init(gc);
+        check(!g.active() && !g.onTap(true, 0.0), "game: off = taps are not used");
+        g.setActive(true, 1.0);
+        check(g.state() == HideSeekGame::kReady && !g.placed() && !g.catDraggable(), "game: on = ready, cat not hidden yet");
+        check(!g.update(1.5) && g.state() == HideSeekGame::kReady, "game: ready waits for a tap");
+        check(g.onTap(false, 2.0) && g.state() == HideSeekGame::kCountdown, "game: a tap starts the count");
+        std::vector<std::string> big;
+        std::string top;
+        int digit = 0;
+        bool big_top = false;
+        g.lines(2.05, big, big_top, top, digit);
+        check(digit == 3 && big.empty(), "game: the count starts at 3");
+        check(!g.update(2.1) && !g.placed(), "game: the cat does not move before the curtain is closed");
+        check(g.update(2.3) && g.placed() && g.curtain(2.3) == 1.f, "game: the cat hides behind the closed curtain");
+        check(!g.update(2.4), "game: the cat hides once per count");
+        check(g.onTap(true, 3.0) && g.state() == HideSeekGame::kCountdown, "game: taps during the count do nothing");
+        g.lines(4.5, big, big_top, top, digit);
+        check(digit == 1, "game: the count ends with 1");
+        g.update(5.1);
+        check(g.state() == HideSeekGame::kSeek && std::fabs(g.elapsed(5.1) - 0.1) < 1e-9, "game: the clock starts when the count ends");
+        check(g.curtain(5.1) > 0.f && g.curtain(5.5) == 0.f, "game: the curtain opens");
+        check(!g.onTap(false, 6.0) && g.state() == HideSeekGame::kSeek, "game: a tap that misses the cat is left to the drag");
+        check(g.onTap(true, 9.25) && g.state() == HideSeekGame::kFound, "game: a tap on the cat finds it");
+        check(std::fabs(g.lastTime() - 4.25) < 1e-9 && g.found() == 1 && g.catHighlight(9.3) > 0.f, "game: the time it took");
+        g.lines(9.3, big, big_top, top, digit);
+        check(big.size() >= 2 && big[0] == "SUCCESS!" && big[1] == "4.25 s" && big_top, "game: SUCCESS and the time are shown");
+        check(g.onTap(true, 9.4) && g.state() == HideSeekGame::kFound, "game: a double tap does not skip the result");
+        const int first = g.spot();
+        check(g.onTap(false, 11.0) && g.state() == HideSeekGame::kCountdown, "game: the next tap starts a new count");
+        check(g.spot() == first && g.update(11.3) && g.spot() != first, "game: the cat hides somewhere else");
+        bool differs = true;
+        for (int i = 0; i < 50; ++i) {   // never the same place twice in a row, always a valid place
+            const int before = g.spot();
+            const double t = 20.0 + 10.0 * i;
+            g.update(t);                 // count over -> seek
+            g.onTap(true, t + 1.0);      // found
+            g.onTap(true, t + 3.0);      // again
+            g.update(t + 3.5);           // hidden
+            if (g.spot() == before || g.spot() < 0 || g.spot() > 2) differs = false;
+        }
+        check(differs, "game: 50 rounds, a new place every time");
+        check(g.bestTime() > 0 && g.bestTime() <= g.lastTime() + 1e-9, "game: best time");
+        g.setActive(false, 999.0);
+        check(!g.active() && g.catDraggable() && !g.placed(), "game: off again");
     }
 
     // object drag ("option B": the object moves only when the finger moves)
@@ -731,6 +800,49 @@ int selfTest() {
 void mapFromScreen(const Scene& sc, const float e[3], float out[3]) {
     const float* m = sc.map_from_screen;
     for (int r = 0; r < 3; ++r) out[r] = m[4 * r] * e[0] + m[4 * r + 1] * e[1] + m[4 * r + 2] * e[2] + m[4 * r + 3];
+}
+
+// The scene as it is drawn, for the audience view (renderer/tools/audience): map frame, one 44-byte record per
+// Gaussian, little endian: f32 x y z | f32 covariance xx xy xz yy yz zz | u8 r g b a | u16 object id | u16 0.
+// The ids are the renderer's own (adopted desk Gaussians, fillers 100 + k, copies 200 + k), so the page can move
+// and fade them exactly as the renderer does.
+bool writeAudienceScene(const Scene& sc, const std::string& path) {
+    const float* m = sc.map_from_screen;
+    std::vector<uint8_t> out(static_cast<size_t>(sc.count) * 44);
+    for (uint64_t i = 0; i < sc.count; ++i) {
+        float rec[9];
+        mapFromScreen(sc, &sc.pos[3 * i], rec);
+        const float* c = &sc.cov[6 * i];
+        const float S[3][3] = {{c[0], c[1], c[2]}, {c[1], c[3], c[4]}, {c[2], c[4], c[5]}};
+        float RS[3][3], C[3][3];
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) RS[r][k] = m[4 * r] * S[0][k] + m[4 * r + 1] * S[1][k] + m[4 * r + 2] * S[2][k];
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) C[r][k] = RS[r][0] * m[4 * k] + RS[r][1] * m[4 * k + 1] + RS[r][2] * m[4 * k + 2];
+        rec[3] = C[0][0];
+        rec[4] = C[0][1];
+        rec[5] = C[0][2];
+        rec[6] = C[1][1];
+        rec[7] = C[1][2];
+        rec[8] = C[2][2];
+        uint8_t* o = &out[static_cast<size_t>(i) * 44];
+        std::memcpy(o, rec, 36);
+        for (int k = 0; k < 3; ++k) {
+            const float v = 0.5f + 0.28209479f * sc.sh0[3 * i + k];
+            o[36 + k] = static_cast<uint8_t>(std::min(255.f, std::max(0.f, v * 255.f + 0.5f)));
+        }
+        o[39] = static_cast<uint8_t>(std::min(255.f, std::max(0.f, sc.opacity[i] * 255.f + 0.5f)));
+        const uint16_t id = i < sc.obj.size() ? sc.obj[i] : 0;
+        o[40] = static_cast<uint8_t>(id & 255);
+        o[41] = static_cast<uint8_t>(id >> 8);
+        o[42] = o[43] = 0;
+    }
+    const std::string tmp = path + ".tmp";   // the server must never read half a file
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
+    if (fclose(f) != 0 || !ok) return false;
+    return std::rename(tmp.c_str(), path.c_str()) == 0;
 }
 
 bool parseSort(const std::string& s, SortMode& m) {
@@ -1182,11 +1294,166 @@ int main(int argc, char** argv) {
             }
         }
     };
+    // ------------------------------------------------------------ mini-game "find the cat" (game.h)
+    // The cat (game.cat_object, one of the movable objects) hides at one of game.spots: x, y pairs in the MAP
+    // frame (metres, on the desk). Default: the four hide spots of scene_meta.json (2026-11-13 map; two beside
+    // the box, two behind the scarf) and the place the cat was captured at (right behind the box).
+    HideSeekGame game;
+    CatVisibility cat_vis;   // hides the cat out of the viewer's sight and notices when its face shows
+    std::vector<std::array<float, 3>> game_spots;
+    bool face_ready = false;
+    // The cat sneaks around during a round: every game.move_every_s, and when its face has been in view for
+    // game.flee_after_s without being tapped, it runs (game.run_speed_m_s, with little hops) to another place the
+    // viewer cannot see from where they are now. It can be tapped on the way.
+    struct CatRun {
+        bool moving = false;
+        float from[3] = {0, 0, 0}, to[3] = {0, 0, 0};
+        double t0 = 0, dur = 0;
+        double next_move = 0;        // time of the next move by itself
+        double exposed_since = -1;   // since when its face is in view (-1 = it is not)
+        double retry_after = 0;      // no new search before this (the last one found no place)
+        int moves = 0;
+    } cat_run;
+    const double cat_move_every = prof.num("game.move_every_s", 7.0);
+    const double cat_flee_after = prof.num("game.flee_after_s", 0.3);
+    const double cat_run_speed = std::max(0.02, prof.num("game.run_speed_m_s", 0.3));
+    int cat_up = 1;   // screen axis of the map's up (for the hops)
+    {
+        const float* m = scene.map_from_screen;
+        for (int k = 0; k < 3; ++k)
+            if (std::fabs(m[8 + k]) > std::fabs(m[8 + cat_up])) cat_up = k;
+    }
+    const float cat_up_sign = scene.map_from_screen[8 + cat_up] >= 0 ? 1.f : -1.f;
+    HideSeekGame::State game_last_state = HideSeekGame::kOff;
+    int cat_drag = -1;
+    const int cat_id = static_cast<int>(prof.num("game.cat_object", 10));
+    if (touch_on) {
+        for (size_t k = 0; k < drags.size(); ++k)
+            if (drags[k].objectId() == cat_id) cat_drag = static_cast<int>(k);
+        std::vector<double> sp = prof.list("game.spots");
+        if (!prof.has("game.spots")) sp = {0.26, 0.258, 0.39, 0.278, 0.594, 0.343, 0.644, 0.293, 0.3294, 0.2617};
+        if (configBad()) return 2;
+        if (sp.empty() || sp.size() % 2) {
+            fprintf(stderr, "error: game.spots needs x, y pairs (map frame, metres)\n");
+            return 2;
+        }
+        if (cat_drag >= 0) {
+            HideSeekConfig gc;
+            gc.countdown_s = static_cast<float>(prof.num("game.countdown_s", gc.countdown_s));
+            gc.seed = static_cast<unsigned>(prof.num("game.seed", 0));
+            float c[3], cm[3];
+            drags[static_cast<size_t>(cat_drag)].restBounds().center(c);
+            mapFromScreen(scene, c, cm);
+            const float* m = scene.map_from_screen;
+            for (size_t i = 0; i + 1 < sp.size(); i += 2) {
+                // Map-frame step on the desk (no height change) -> screen frame (rotation transposed), limited like a drag.
+                const float dm[3] = {static_cast<float>(sp[i]) - cm[0], static_cast<float>(sp[i + 1]) - cm[1], 0.f};
+                float off[3];
+                for (int j = 0; j < 3; ++j) off[j] = m[j] * dm[0] + m[4 + j] * dm[1] + m[8 + j] * dm[2];
+                ObjectDrag probe = drags[static_cast<size_t>(cat_drag)];
+                probe.setOffset(off);
+                gc.spots.push_back({probe.offset()[0], probe.offset()[1], probe.offset()[2]});
+            }
+            game.init(gc);
+            game_spots = gc.spots;
+            std::vector<int> others;
+            for (const ObjectDrag& d : drags)
+                if (d.objectId() != cat_id) others.push_back(d.objectId());
+            std::string verr;
+            // Objects the cat keeps away from: not on them, not behind their front edge (2 = keyboard, 2026-11-13 map).
+            std::vector<int> keep_off;
+            if (!prof.has("game.keep_off")) keep_off = {2};
+            for (double v : prof.list("game.keep_off")) keep_off.push_back(static_cast<int>(v));
+            // Objects too low to cover the whole cat: behind them the tips of its ears may show (4 = scarf).
+            std::vector<int> ears_ok;
+            if (!prof.has("game.ears_ok")) ears_ok = {4};
+            for (double v : prof.list("game.ears_ok")) ears_ok.push_back(static_cast<int>(v));
+            if (!cat_vis.init(scene, cat_id, drags[static_cast<size_t>(cat_drag)].restBounds(), others, verr, keep_off, ears_ok))
+                fprintf(stderr, "warning: game: no visibility test (%s): the cat hides at game.spots and has to be tapped\n",
+                        verr.c_str());
+            if (cat_vis.ready()) {   // one search now: it builds the list of places (a scan of the map) before the first round
+                const ObjectDrag& cd = drags[static_cast<size_t>(cat_drag)];
+                auto clamp = [&](float o[3]) {
+                    ObjectDrag probe = cd;
+                    probe.setOffset(o);
+                    for (int i = 0; i < 3; ++i) o[i] = probe.offset()[i];
+                };
+                const float warm_eye[3] = {0.f, 0.1f, 0.45f};
+                std::mt19937 warm_rng(1);
+                CatVisibility::Place warm;
+                cat_vis.findHidingPlace(warm_eye, game_spots, nullptr, clamp, warm_rng, warm);
+            }
+            fprintf(stderr, "game: find the cat (object %d), %zu hide spots, count %.0f s (s in touch_view.py = on / off)\n",
+                    cat_id, gc.spots.size(), gc.countdown_s);
+        }
+    }
+    {   // audience view: the scene with the labels as they are now (after adopting / marking / copying above)
+        const std::string live = prof.str("stats.audience_scene");
+        if (!live.empty() && !opt.print_gl && !offscreen) {
+            if (writeAudienceScene(scene, live))
+                fprintf(stderr, "audience view: scene with object ids written to %s (%llu Gaussians)\n", live.c_str(),
+                        static_cast<unsigned long long>(scene.count));
+            else
+                fprintf(stderr, "warning: audience view: cannot write %s (it will show the objects where they were captured)\n", live.c_str());
+        }
+    }
+    if (prof.boolean("game.enabled", false)) {
+        if (!game.usable()) {
+            fprintf(stderr, "error: game.enabled needs touch input (--touch) and the cat (game.cat_object %d) in "
+                            "interact.objects\n", cat_id);
+            return 2;
+        }
+        game.setActive(true, 0.0);
+    }
+    auto resetObjects = [&](const float eye[3], double now) {
+        TouchEvent r;
+        r.phase = TouchEvent::kReset;
+        for (ObjectDrag& d : drags) d.handle(r, eye, screen_w_m, screen_h_m, now);
+        active_drag = -1;
+    };
+    // The finger's ray reaches the cat (its box grown by the pick margin) before the box of any other movable
+    // object: the player has a free line of sight to it.
+    auto catHit = [&](const float eye[3], const float uv[2]) {
+        float t_cat = 0.f;
+        if (cat_drag < 0 || !drags[static_cast<size_t>(cat_drag)].pickDistance(eye, uv, screen_w_m, screen_h_m, t_cat)) return false;
+        float dir[3];
+        ObjectDrag::touchRay(eye, uv, screen_w_m, screen_h_m, dir);
+        for (size_t k = 0; k < drags.size(); ++k) {
+            if (static_cast<int>(k) == cat_drag) continue;
+            Box3 b = drags[k].restBounds();
+            for (int i = 0; i < 3; ++i) {
+                b.lo[i] += drags[k].offset()[i];
+                b.hi[i] += drags[k].offset()[i];
+            }
+            float t = 0.f;
+            if (ObjectDrag::rayBox(eye, dir, b, 0.f, t) && t < t_cat) return false;
+        }
+        return true;
+    };
     auto handleTouch = [&](const TouchEvent& te, const float eye[3], double now) {
+        if (te.phase == TouchEvent::kGame) {
+            if (!game.usable()) return;
+            game.setActive(!game.active(), now);
+            resetObjects(eye, now);
+            fprintf(stderr, "game: %s\n", game.active() ? "on" : "off");
+            return;
+        }
+        if (te.phase == TouchEvent::kDown && game.active() && game.onTap(catHit(eye, te.uv), now)) {
+            if (active_drag >= 0) {   // the tap belongs to the game: let go of whatever was held
+                TouchEvent up = te;
+                up.phase = TouchEvent::kUp;
+                drags[static_cast<size_t>(active_drag)].handle(up, eye, screen_w_m, screen_h_m, now);
+                active_drag = -1;
+            }
+            if (game.state() == HideSeekGame::kFound)
+                fprintf(stderr, "game: cat found in %.2f s (best %.2f s, %d found)\n", game.lastTime(), game.bestTime(), game.found());
+            return;
+        }
         if (te.phase == TouchEvent::kDown) {
             int best = -1;
             float best_t = 0.f;
             for (size_t k = 0; k < drags.size(); ++k) {
+                if (static_cast<int>(k) == cat_drag && !game.catDraggable()) continue;   // in a game the cat is found, not dragged
                 float t = 0.f;
                 if (drags[k].pickDistance(eye, te.uv, screen_w_m, screen_h_m, t) && (best < 0 || t < best_t)) {
                     best = static_cast<int>(k);
@@ -1455,9 +1722,10 @@ int main(int argc, char** argv) {
 
     Hud hud;
     bool hud_on = prof.boolean("display.hud", true) && !bench;
+    bool hud_ok = true;
     if (!hud.init(shader_dir, err)) {
         fprintf(stderr, "warning: HUD disabled: %s\n", err.c_str());
-        hud_on = false;
+        hud_on = hud_ok = false;
     }
     const int hud_scale = (rh >= 1000) ? 2 : 1;
 
@@ -1508,6 +1776,11 @@ int main(int argc, char** argv) {
         for (int k : input.pressed) {
             if (k == kKeyEscape) running = false;
             if (k == 'h') hud_on = !hud_on;
+            if (k == 'g' && touch) {   // mini-game on / off, as {"touch": "game"}
+                TouchEvent ge;
+                ge.phase = TouchEvent::kGame;
+                handleTouch(ge, last_eye, t0 - t_start);
+            }
         }
         source->handleInput(input, dt);
         EyeSample sample;
@@ -1521,6 +1794,105 @@ int main(int argc, char** argv) {
             for (const TouchEvent& te : touch_events) handleTouch(te, es.eye, t0 - t_start);
             for (ObjectDrag& d : drags) d.update(t0 - t_start);
             if (active_drag >= 0 && !drags[active_drag].held()) active_drag = -1;   // released by the hold timeout
+            const double gnow = t0 - t_start;
+            const bool had_place = game.placed();
+            const float prev[3] = {game.catOffset()[0], game.catOffset()[1], game.catOffset()[2]};
+            auto catClamp = [&](float o[3]) {   // limits an offset of the cat as a drag would
+                ObjectDrag probe = drags[static_cast<size_t>(cat_drag)];
+                probe.setOffset(o);
+                for (int i = 0; i < 3; ++i) o[i] = probe.offset()[i];
+            };
+            auto nextMoveIn = [&]() {   // game.move_every_s, 30 % more or less
+                return cat_move_every * std::uniform_real_distribution<double>(0.7, 1.3)(game.rng());
+            };
+            if (game.update(gnow)) {   // the cat hides now: the other objects go back, then a place out of sight
+                resetObjects(es.eye, gnow);
+                if (cat_vis.ready()) {
+                    CatVisibility::Place pl;
+                    if (cat_vis.findHidingPlace(es.eye, game_spots, had_place ? prev : nullptr, catClamp, game.rng(), pl)) {
+                        game.place(pl.offset);
+                        fprintf(stderr, "game: cat hidden %s%d, offset %+.3f %+.3f %+.3f m: %d of %d rays blocked from eye "
+                                        "%+.2f %+.2f %+.2f, %s (%d places tried, %.0f ms)\n",
+                                pl.behind ? "behind object " : "at fixed spot ", pl.behind, pl.offset[0], pl.offset[1], pl.offset[2],
+                                pl.hidden_rays, pl.rays, es.eye[0], es.eye[1], es.eye[2],
+                                pl.ears_show ? "the ear tips may show" : (pl.leanable ? "a lean shows it" : "an object has to be moved"),
+                                pl.tried, pl.ms);
+                        fprintf(stderr, "game: looked behind %s%c", pl.trace.c_str(), 10);
+                    }
+                }
+                cat_run = CatRun();
+                face_ready = false;
+            }
+            const HideSeekGame::State gstate = game.state();
+            if (gstate == HideSeekGame::kSeek && game_last_state != HideSeekGame::kSeek) cat_run.next_move = gnow + nextMoveIn();
+            if (gstate != HideSeekGame::kSeek) cat_run.moving = false;   // found (or no round): it stays where it is
+            game_last_state = gstate;
+            if (gstate == HideSeekGame::kSeek && cat_vis.ready()) {
+                if (cat_run.moving) {   // on its way: a smooth run with little hops
+                    const double u = (gnow - cat_run.t0) / cat_run.dur;
+                    float pos[3];
+                    if (u >= 1.0) {
+                        for (int i = 0; i < 3; ++i) pos[i] = cat_run.to[i];
+                        cat_run.moving = false;
+                        cat_run.next_move = gnow + nextMoveIn();
+                        cat_run.exposed_since = -1;
+                        face_ready = false;
+                    } else {
+                        const float e = static_cast<float>(u * u * (3.0 - 2.0 * u));
+                        float dist2 = 0;
+                        for (int i = 0; i < 3; ++i) {
+                            pos[i] = cat_run.from[i] + (cat_run.to[i] - cat_run.from[i]) * e;
+                            dist2 += (cat_run.to[i] - cat_run.from[i]) * (cat_run.to[i] - cat_run.from[i]);
+                        }
+                        const double hops = std::max(1.0, std::round(std::sqrt(dist2) / 0.06));
+                        pos[cat_up] += cat_up_sign * 0.012f * static_cast<float>(std::fabs(std::sin(3.14159265 * u * hops)));
+                    }
+                    game.place(pos);
+                } else {
+                    if (frame % 3 == 0) {   // is its face in view now? (objects where they have been dragged to)
+                        if (!face_ready) {
+                            cat_vis.setCatPlace(game.catOffset());
+                            face_ready = true;
+                        }
+                        CatVisibility::Moves mv;
+                        mv.obj_move = rp.obj_move;
+                        mv.obj_away = rp.obj_away;
+                        const bool seen = cat_vis.faceVisible(es.eye, mv, screen_w_m, screen_h_m) >= 4;
+                        if (!seen) cat_run.exposed_since = -1;
+                        else if (cat_run.exposed_since < 0) cat_run.exposed_since = gnow;
+                    }
+                    const bool flee = cat_flee_after > 0 && cat_run.exposed_since >= 0 && gnow - cat_run.exposed_since >= cat_flee_after;
+                    const bool wander = cat_move_every > 0 && gnow >= cat_run.next_move;
+                    if ((flee || wander) && gnow >= cat_run.retry_after) {
+                        CatVisibility::Moves mv;
+                        mv.obj_move = rp.obj_move;
+                        mv.obj_away = rp.obj_away;
+                        CatVisibility::Place pl;
+                        const float cur[3] = {game.catOffset()[0], game.catOffset()[1], game.catOffset()[2]};
+                        // A short search (it runs in the middle of the round): only a place that is fully hidden counts.
+                        if (cat_vis.findHidingPlace(es.eye, game_spots, cur, catClamp, game.rng(), pl, 0.7f, &mv, 40.0) &&
+                            pl.hidden_rays >= pl.rays) {
+                            float dist2 = 0;
+                            for (int i = 0; i < 3; ++i) {
+                                cat_run.from[i] = cur[i];
+                                cat_run.to[i] = pl.offset[i];
+                                dist2 += (pl.offset[i] - cur[i]) * (pl.offset[i] - cur[i]);
+                            }
+                            cat_run.t0 = gnow;
+                            cat_run.dur = std::max(0.35, std::sqrt(dist2) / cat_run_speed);
+                            cat_run.moving = true;
+                            ++cat_run.moves;
+                            fprintf(stderr, "game: cat %s, runs %.0f cm in %.1f s to %s%d (%d places tried, %.0f ms)\n",
+                                    flee ? "was seen" : "moves on", std::sqrt(dist2) * 100.0, cat_run.dur,
+                                    pl.behind ? "behind object " : "fixed spot ", pl.behind, pl.tried, pl.ms);
+                            fprintf(stderr, "game: looked behind %s%c", pl.trace.c_str(), 10);
+                        } else {   // nowhere to go right now (everything dragged away?): try again in a moment
+                            cat_run.retry_after = gnow + 1.0;
+                        }
+                    }
+                }
+            }
+            if (game.active() && game.placed()) drags[static_cast<size_t>(cat_drag)].setOffset(game.catOffset());
             applyDrag();
         }
 
@@ -1543,9 +1915,43 @@ int main(int argc, char** argv) {
                                 es.limited ? "  LIMIT (eye_volume_max soft stop)" : "",
                                 safety.clampActive() ? "" : "  !! EYE LIMIT OFF (no eye_volume_max) !!"));
             if (touch) lines.push_back("touch " + touch->status() + "  " + dragStatus());
+            if (game.active()) lines.push_back(game.status(t0 - t_start));
             if (streamer) lines.push_back("stream " + streamer->status());
             if (!hidden && (rw != draw_w || rh != draw_h)) lines.push_back(fmt("render %dx%d scaled to display %dx%d", rw, rh, draw_w, draw_h));
             hud.draw(lines, rw, rh, hud_scale);
+        }
+        if (game.active() && hud_ok) {   // the game's own text is shown whether the diagnostic HUD is on or not
+            std::vector<std::string> big;
+            std::string top;
+            int digit = 0;
+            bool big_top = false;
+            game.lines(t0 - t_start, big, big_top, top, digit);
+            // The cat that was found gets a blinking frame (its box projected from the eye; a wash over the figure
+            // would hide its face).
+            float mark[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+            const float mark_alpha = game.catHighlight(t0 - t_start);
+            if (mark_alpha > 0.f && cat_drag >= 0) {
+                const ObjectDrag& cd = drags[static_cast<size_t>(cat_drag)];
+                const Box3& b = cd.restBounds();
+                for (int k = 0; k < 8; ++k) {
+                    const float q[3] = {((k & 1) ? b.hi[0] : b.lo[0]) + cd.offset()[0], ((k & 2) ? b.hi[1] : b.lo[1]) + cd.offset()[1],
+                                        ((k & 4) ? b.hi[2] : b.lo[2]) + cd.offset()[2]};
+                    const float f = es.eye[2] / std::max(es.eye[2] - q[2], 1e-3f);
+                    const float x = ((es.eye[0] + (q[0] - es.eye[0]) * f) / screen_w_m + 0.5f) * static_cast<float>(rw);
+                    const float y = (0.5f - (es.eye[1] + (q[1] - es.eye[1]) * f) / screen_h_m) * static_cast<float>(rh);
+                    mark[0] = std::min(mark[0], x);
+                    mark[1] = std::min(mark[1], y);
+                    mark[2] = std::max(mark[2], x);
+                    mark[3] = std::max(mark[3], y);
+                }
+                const float grow = 0.012f * static_cast<float>(rh);
+                mark[0] -= grow;
+                mark[1] -= grow;
+                mark[2] += grow;
+                mark[3] += grow;
+            }
+            hud.drawOverlay(big, big_top, top, digit, game.curtain(t0 - t_start), rw, rh, std::max(1, rh / 540),
+                            mark_alpha > 0.f ? mark : nullptr, mark_alpha);
         }
         if (need_target && !hidden) {   // present the offscreen target (scaled if the sizes differ)
             glBindFramebuffer(GL_READ_FRAMEBUFFER, target.fbo);
@@ -1599,6 +2005,37 @@ int main(int argc, char** argv) {
         fs.gaussians = renderer.count();
         fs.width = rw;
         fs.height = rh;
+        if (recorder.hasSinks() && !drags.empty()) {   // audience view: where the objects are, the cat, the game
+            const float* m = scene.map_from_screen;
+            auto toMapDir = [&](const float v[3], float o[3]) {
+                for (int r = 0; r < 3; ++r) o[r] = m[4 * r] * v[0] + m[4 * r + 1] * v[1] + m[4 * r + 2] * v[2];
+            };
+            std::string x = ",\"objs\":[";
+            for (size_t k = 0; k < drags.size(); ++k) {
+                const int id = drags[k].objectId();
+                float om[3];
+                toMapDir(rp.obj_move[id], om);
+                x += fmt("%s[%d,%.4f,%.4f,%.4f,%.3f,%d]", k ? "," : "", id, om[0], om[1], om[2], rp.obj_away[id], drags[k].held() ? 1 : 0);
+            }
+            x += "]";
+            if (game.active() && cat_drag >= 0) {
+                const ObjectDrag& cd = drags[static_cast<size_t>(cat_drag)];
+                const Box3& b = cd.restBounds();
+                float c[3], cm[3], h[3], hm[3] = {0, 0, 0};
+                for (int i = 0; i < 3; ++i) {
+                    c[i] = 0.5f * (b.lo[i] + b.hi[i]) + cd.offset()[i];
+                    h[i] = 0.5f * (b.hi[i] - b.lo[i]);
+                }
+                mapFromScreen(scene, c, cm);
+                for (int r = 0; r < 3; ++r) hm[r] = std::fabs(m[4 * r]) * h[0] + std::fabs(m[4 * r + 1]) * h[1] + std::fabs(m[4 * r + 2]) * h[2];
+                static const char* const names[] = {"off", "ready", "count", "seek", "found"};
+                x += fmt(",\"cat\":[%.4f,%.4f,%.4f,%.4f,%.4f,%.4f],\"game\":{\"state\":\"%s\",\"t\":%.2f,\"best\":%.2f,"
+                         "\"found\":%d,\"run\":%d,\"seen\":%d}",
+                         cm[0], cm[1], cm[2], hm[0], hm[1], hm[2], names[game.state()], game.elapsed(t0 - t_start),
+                         game.bestTime(), game.found(), cat_run.moving ? 1 : 0, cat_run.exposed_since >= 0 ? 1 : 0);
+            }
+            fs.extra = x;
+        }
         // Collect finished GPU timer results first, so that live sinks carry the newest one.
         uint64_t gf = 0;
         double gms = 0;
@@ -1624,6 +2061,7 @@ int main(int argc, char** argv) {
     }
     recorder.flush(true);
     if (touch) fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), dragStatus().c_str());
+    if (game.found() > 0) fprintf(stderr, "game: %d cats found, best %.2f s\n", game.found(), game.bestTime());
     if (streamer) fprintf(stderr, "stream: %s\n", streamer->status().c_str());
 
     if (!opt.screenshot.empty()) {

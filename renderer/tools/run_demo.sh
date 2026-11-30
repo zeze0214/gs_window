@@ -25,6 +25,7 @@
 #                (set screen.width_m / height_m in device_profile.yaml to the laptop's display)
 #   TOUCH=1      0 = no touch input. 1 = take taps from headtrack/touch_view.py on any host (UDP port 47802)
 #                and drag the Rubik Pi box (interact.object_id in device_profile.yaml) along the desk
+#   GAME=0       1 = start with the mini-game "find the cat" on (needs TOUCH=1; s in touch_view.py switches it too)
 set -u
 cd "$(dirname "$0")" || exit 1
 export GSW_PLATFORM=egl          # the SDL path crashes in the Adreno driver; EGL + GBM + KMS works
@@ -55,6 +56,10 @@ touch_opts=()
 if [ "${TOUCH:-1}" != 0 ]; then
     touch_opts=(--touch --set interact.touch_bind=0.0.0.0)
     echo "touch input: UDP port 47802 (laptop: python touch_view.py --capture N --board <this board>)"
+    if [ "${GAME:-0}" = 1 ]; then
+        touch_opts+=(--game)
+        echo "mini-game: find the cat (tap to start; s in touch_view.py = game on / off)"
+    fi
 fi
 
 # Audience view: a laptop on the same network opens http://<this board>:8080/ in a browser and sees the map
@@ -75,6 +80,11 @@ if [ "${AUDIENCE:-1}" != 0 ] && [ -f $aud/audience_server.py ]; then
     else echo "audience view did not start:"; tail -n 3 $aud/audience.log; fi
 fi
 
+# With touch input the audience view also shows dragged objects and the cat of the mini-game where they are: the
+# renderer writes the scene it draws (with object ids) next to the audience server, and the page loads that file.
+aud_opts=()
+if [ "${TOUCH:-1}" != 0 ] && [ -d $aud ]; then aud_opts=(--audience-scene "$aud/scene_live.bin"); else rm -f $aud/scene_live.bin 2>/dev/null; fi
+
 usb_video_nodes() {   # numbers N of /dev/videoN that belong to USB cameras, in v4l2-ctl order (capture node first)
     command -v v4l2-ctl >/dev/null || return 0
     v4l2-ctl --list-devices 2>/dev/null | awk '/^[^ \t]/ { usb = ($0 ~ /\(usb-/) ; next }
@@ -84,7 +94,7 @@ usb_video_nodes() {   # numbers N of /dev/videoN that belong to USB cameras, in 
 run() {   # run <quad> <extra renderer options...>
     local q=$1; shift
     ./gs_window_renderer --scene "$scene_file" --shader-dir shaders --profile device_profile.yaml \
-        "${out_opts[@]}" --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 \
+        "${out_opts[@]}" --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 "${aud_opts[@]}" \
         "${touch_opts[@]}" "$@" \
         2> >(trap '' INT; exec grep --line-buffered -v -E 'Branch|^$|Build Date|QUALCOMM build|Compiler Version|Build Config|Driver Path|Driver Version|Process Name|PFP:|Pre-rotation|MSM_GEM_NEW|GEM Handle' >&2)
 }

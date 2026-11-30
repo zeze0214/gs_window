@@ -310,7 +310,7 @@ picture full screen (network stream or HDMI capture card) and sends the taps to 
   all interfaces. Settings: `interact.*` in `device_profile.yaml`.
 * Message: UDP port 47802, one JSON object per datagram:
   `{"touch": "down" | "move" | "up", "uv": [u, v]}` (u, v in [0, 1] of the picture, origin top-left)
-  or `{"touch": "reset"}`. Every datagram is used, in arrival order. `bad=` on the HUD counts rejects.
+  or `{"touch": "reset"}` or `{"touch": "game"}` (mini-game on / off, below). Every datagram is used, in arrival order. `bad=` on the HUD counts rejects.
 * Picking: the tap becomes a ray from the current eye through that point of the screen (screen size
   from the profile, so it must be the laptop's display size). Of the objects whose box (1..99 % bounds of
   their Gaussians, grown by `interact.pick_margin_m`) the ray hits, the nearest is held and brightened
@@ -339,6 +339,98 @@ picture full screen (network stream or HDMI capture card) and sends the taps to 
   keys are copies, not the real keys; the desk under an object stays a darker patch; sides the capture
   never saw look thin; objects pass through each other.
 * Offscreen checks: `--move-object DX DY DZ` draws the object moved (screen frame, metres).
+
+## Mini-game: find the cat (hide-and-seek)
+
+A game on top of the object move (`src/game.h` = the rules, `src/cat_visibility.h` = what the viewer can see of
+the cat; neither uses GL). The cat figure (`game.cat_object`, 10) hides behind another object and sneaks from
+one hiding place to the next; the player leans to look behind the objects or drags them away, and taps the cat.
+
+* Start: `--game` (`game.enabled: true`, `GAME=1 ./run_demo.sh ...`) or `s` in `touch_view.py`
+  (`{"touch": "game"}` = game on / off; on a desktop build the key is `g`, because `s` moves the mock eye).
+  Needs `--touch`.
+* One round: `TAP TO START` -> the picture goes black and counts 3, 2, 1 (`game.countdown_s`) while the other
+  objects go back to their places and the cat is hidden -> the clock runs (`CATCH THE CAT 4.2 s` at the top) ->
+  a tap on the cat shows `SUCCESS!` and the time it took (and the best time so far), with a blinking frame
+  around the cat -> the next tap starts the count again.
+* A tap finds the cat only with a free line of sight: the finger's ray (from the current eye) has to reach the
+  cat's box (grown by `interact.pick_margin_m`) before the box of any other movable object. A tap on the box
+  the cat sits behind picks up the box, as without the game. Seeing the cat is not enough: it has to be
+  tapped. During a game the cat itself cannot be dragged, and `r` (reset) puts the other objects back but
+  leaves the cat where it is.
+* The cat sneaks around during the round (main loop, `CatRun`):
+  * by itself every `game.move_every_s` (7 s, 30 % more or less);
+  * when it has been seen: its face in view for `game.flee_after_s` (0.3 s) without a tap
+    (`CatVisibility::faceVisible`: every third frame, rays from the current eye to 6 points on its head,
+    through the screen rectangle, objects where they have been dragged to; 4 of the 6 free = in view).
+  It then runs (`game.run_speed_m_s`, 0.3 m/s, in little hops, in a straight line) to another place that
+  the viewer cannot see from where they are at that moment, behind the objects where they are now. It can
+  be tapped on the way. If there is no hidden place (everything dragged away) it stays and tries again every
+  second. `0` switches either off. This search is limited to 40 ms.
+* Where the cat hides (`CatVisibility::findHidingPlace`): out of sight of the viewer's eye at that moment. Rays
+  from the eye to 9 points on the cat are followed through the map's Gaussians, blended as the renderer does:
+  it draws back to front by the screen z of the centres, so what covers the cat is every Gaussian whose centre
+  is nearer to the viewer than the cat's front, with the opacity it has where the ray passes it. A place counts
+  only if every ray is blocked (less than 15 % of the light gets through), also from 3 cm to the left, to the
+  right and higher, so a small head move does not give it away.
+  * Candidates: around each movable object, from the middle of its box to 12 cm behind it and up to 4 cm beyond
+    its sides (steps of 1.2 x 0.6 cm), plus `game.spots`. Boxes only say where to look. Whether the cat fits is
+    measured from the map: the space it would take up (its footprint, from 1.5 cm above the desk to the top of
+    its head) must hold no more than a few solid Gaussians, and it must not be under an object (the scarf is a
+    hollow shell in the map: "inside the scarf" is not behind it). What hangs over its edge does not count (the
+    rim of the cup's lid), nor does what the capture never saw (the back of the cup near the desk). It always
+    stands on the desk. The list is built once at start-up (about 0.5 s). In each search the places right
+    against the back of their object are tried first: they are the best hidden ones.
+  * Behind the scarf only (`game.ears_ok`, object 4): it is too low to cover the whole cat (5-7 cm high, the cat
+    5.2 cm), so a place there counts if the cat is covered up to its face, from the eye and 3 cm to either side,
+    and only the tips of the ears may show (`the ear tips may show` in the log). Behind the cup and the box the
+    cat has to be hidden completely. Moving the scarf towards the viewer would not help (computed: 0.1-0.2 cm
+    less cover per 5 cm); standing right against its back does.
+  * Never on or behind the keyboard (`game.keep_off`, object 2): the keyboard's front edge is measured per
+    centimetre across it (it lies at an angle: an axis-aligned box would swallow the free strip of desk in front
+    of it), and nothing of the cat may be at or behind that edge; a run in the middle of a round does not cross
+    that area either. Measured in the 2026-11-13 map: 3-10 cm of free desk between the cup and the keyboard at
+    the cat's height, 3.5-7 cm between the scarf and the keyboard.
+  * Only behind the cup, the box or the scarf: a place is used only if dragging one of the movable objects
+    away would show the cat's face. Where something that cannot be moved (the keyboard) hides the cat as
+    well, it does not hide.
+  * Which object: one of the movable objects (cup, box, scarf) is drawn first, each with the same chance, and
+    the place is looked for behind it; the next one gets its turn only if the cat cannot hide behind the drawn
+    one from where the eye is. A place counts as behind an object only if dragging that very object away would
+    show the cat (a place beside the cup that the box covers belongs to the box). `game.spots` is used only when
+    there is no movable object. About 70 % of the rounds ask for a place a lean reveals, if one is found.
+  * The search runs once per round behind the black screen and stops after 150 ms (one long frame). The
+    renderer prints what it chose (`game: cat hidden behind object 5 ... 36 of 36 rays blocked ...`).
+    `GSW_GAME_DEBUG=1` in the environment prints every candidate and why it was dropped.
+* Checked on the 100k map (board screen size, software rendering), everything in place, eye at the centre and
+  24 cm above the desk, 40 rounds with random seeds: scarf 17, cup 13, box 10 (expected 13.3 each; in every
+  round the object drawn first had a place, the search never had to move on to another one). All scarf places
+  were of the "ear tips may show" kind, all others fully hidden. Every place was in front of the keyboard's
+  edge and on the desk. In the picture of a scarf round nothing of the cat shows over the scarf. With the cup
+  dragged away the cat stands on the desk in front of the keyboard. Places that a lean alone reveals are rare;
+  most rounds need an object dragged away. The search took 111 ms on average, 156 ms at most (150 ms limit, one
+  frame behind the black screen); the log line `game: looked behind 4: ear tips (243 of 348, 149 ms)` says per
+  object how many places were tried. In the middle of a round (40 ms limit) the cup was never reached in time
+  in 16 tries: the cat then ran behind the scarf or the box.
+  Sneaking: left alone for 30 s it moved three times (15-22 cm, 0.5-0.7 s each); with the box dragged away it ran
+  off 0.8 s later; no round ended without a tap, and a tap on the uncovered cat ended it.
+* Use the 100k map or larger: in the 50k map the cat has too few Gaussians and its eyes are gone.
+* Audience view: with `--audience-scene PATH` (run_demo.sh: `../audience/scene_live.bin`, whenever touch is on)
+  the renderer writes the scene as it draws it, in the map frame and with the object id of every Gaussian
+  (44-byte records: position, covariance, colour, id; the ids include the adopted desk Gaussians, fillers
+  and copies). The audience page loads that file instead of the static map, and every frame record
+  (`--stats-udp`) carries `objs` (`[id, dx, dy, dz, away, held]` per movable object, map frame), `cat`
+  (centre and half size of the cat's box) and `game` (state, time, best, found, running, seen). The page
+  moves and fades the Gaussians as the renderer does, in the third-person view and in the small "what the
+  viewer sees" picture, re-sorts them when something moved, and during a game draws a frame around the cat:
+  yellow while hidden, red with the sight line while the viewer can see its face, green when found (key `C`
+  = frame on / off). Checked with the renderer in Docker and a headless browser: the box dragged away is
+  drawn where it was dragged to and the cat behind it shows as seen. On the board the two files of
+  `renderer/tools/audience/` have to be copied to `~/gs_window/audience/` again (`AUDIENCE=restart`).
+* The game's text is drawn whether the diagnostic HUD is on or not, and it is part of the network picture.
+  With the HUD on, one more line shows the game state. On exit the renderer prints how many cats were found
+  and the best time.
+* `--selftest` covers the rules (states, clock, double tap, a new spot every round) and the `game` message.
 
 ## Network picture (no display on the board)
 

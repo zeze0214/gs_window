@@ -97,6 +97,29 @@ interact:
   fill_copy_labels: [2]        # which backgrounds: 2 = keyboard (2026-11-13 map)
   fill_copy_pitch_m: 0.01905   # copy a whole number of this (one keyboard key) away, so copied keys line up
 
+# Mini-game "find the cat" (hide-and-seek, src/game.h); needs interact.touch. The cat hides behind another object;
+# the player leans to look behind it or drags it away and taps the cat: SUCCESS and the time it took. The cat hides
+# where the viewer's eye cannot see it at that moment, and sneaks to a new place during the round (below). The next
+# tap starts the count for a new round. s in touch_view.py = game on / off (g on a desktop build of the renderer, where s moves the eye).
+game:
+  enabled: false               # true / --game (run_demo.sh GAME=1): the game is on from the start
+  cat_object: 10               # the object that hides; must be in interact.objects (10 = black_cat_figure)
+  spots: null                  # extra hide places as [x1, y1, x2, y2, ...] in the MAP frame (m, on the desk), tried next
+                               # to the places the renderer finds behind the movable objects. null = the four
+                               # hide_spots of scene_meta.json (2026-11-13 map: two beside the box, two behind the
+                               # scarf) and the place the cat was captured at (right behind the box)
+  countdown_s: 3               # count before each round (black screen while the cat hides)
+  seed: 0                      # 0 = a different order every run
+  move_every_s: 7              # the cat sneaks to another hidden place this often during a round (30 % more or less);
+                               # 0 = it stays where it hid
+  flee_after_s: 0.3            # its face in view for this long without a tap: it runs off to hide again; 0 = it stays
+  run_speed_m_s: 0.3           # how fast it runs (it can be tapped on the way)
+  keep_off: [2]                # objects the cat keeps away from: it never stands on them, never goes behind their
+                               # front edge, and does not run across that area (2 = keyboard, 2026-11-13 map)
+  ears_ok: [4]                 # objects too low to cover the whole cat: behind them it may hide with the tips of its
+                               # ears showing (4 = scarf). Behind every other object it has to be hidden completely.
+                               # The object to hide behind is drawn with the same chance for each movable object.
+
 # Network picture: no display on the board, the frames go as JPEG over TCP to headtrack/touch_view.py
 # --stream on a laptop, whose screen is then the window (screen.* must be the laptop's display size).
 stream:

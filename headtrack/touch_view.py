@@ -12,11 +12,18 @@ capture card on the board's HDMI output.
 The renderer on the board must run with touch input, e.g.  ./run_demo.sh track  (TOUCH=1 is the default).
 
 A touchscreen tap arrives in Windows as a left mouse click, so a mouse works the same way.
-Keys: r = put the object back, f = full screen on/off, d = touch marker on/off, q / Esc = quit.
+Keys: r = put the object back, s = mini-game on/off, f = full screen on/off, d = touch marker on/off,
+q / Esc = quit.
+
+Mini-game "find the cat" (s, or GAME=1 ./run_demo.sh on the board): the cat figure hides behind an object.
+Lean to look behind the objects or drag them away, then tap the cat: SUCCESS and the time it took. The cat
+sneaks to a new hiding place every few seconds and when it has been seen. The next tap starts a 3 s count and
+a new round.
 
 Message (UDP, one JSON object per datagram, to <board>:47802):
     {"touch": "down" | "move" | "up", "uv": [u, v]}    u, v in [0, 1] of the picture, origin top-left
     {"touch": "reset"}
+    {"touch": "game"}                                  mini-game on / off
 While the finger is down, the last position is re-sent every 0.2 s so that the renderer can release
 the object if this program stops (it lets go after 1 s without a message).
 
@@ -243,6 +250,8 @@ def main():
     def handle_key(key: int):
         if key == ord("r"):
             sender.send("reset")
+        elif key == ord("s"):   # mini-game "find the cat" on / off (the renderer draws its text into the picture)
+            sender.send("game")
         elif key == ord("d"):
             state["marker"] = not state["marker"]
         elif key == ord("f"):
@@ -256,7 +265,7 @@ def main():
     else:
         cv2.resizeWindow(WINDOW, 1280, 720)
     cv2.setMouseCallback(WINDOW, on_mouse)
-    print(f"sending touches to {args.board}:{args.port}  (r = put the object back, f = full screen, q = quit)")
+    print(f"sending touches to {args.board}:{args.port}  (r = put the object back, s = mini-game on/off, f = full screen, q = quit)")
 
     frame = test_pattern(w, h) if cap is None and receiver is None else None
     misses = 0

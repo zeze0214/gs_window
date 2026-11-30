@@ -36,9 +36,10 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; t
   <span><span class="sw" style="background: var(--win)"></span>창문(모니터)</span>
   <span><span class="sw" style="background: #6fd6ff"></span>보이는 범위</span>
   <span><span class="sw" style="background: #5c6b73"></span>눈이 움직일 수 있는 범위</span>
+  <span><span class="sw" style="background: #ffdb40"></span>고양이 (게임 중)</span>
 </div>
 <div class="inset-label" id="insetLabel" hidden>체험자가 보는 화면</div>
-<div class="help">드래그: 회전 · 휠: 확대 · 오른쪽 드래그: 이동<br>1 옆에서 · 2 위에서 · 3 뒤에서 · I 작은 화면 · F 전체 화면</div>
+<div class="help">드래그: 회전 · 휠: 확대 · 오른쪽 드래그: 이동<br>1 옆에서 · 2 위에서 · 3 뒤에서 · I 작은 화면 · C 고양이 표시 · F 전체 화면</div>
 <div class="msg" id="msg">장면을 불러오는 중…</div>
 <script>
 (async () => {
@@ -58,15 +59,22 @@ const SPLAT_VS = `#version 300 es
 precision highp float; precision highp int;
 uniform highp sampler2D u_tex;
 uniform mat3 u_R; uniform vec3 u_t; uniform vec2 u_focal; uniform vec2 u_viewport; uniform vec2 u_pp;
+// Moved objects (touch drag, the cat): Gaussians of object k are shifted by u_move[k].xyz (map frame). u_move[k].w =
+// how far it is from where it was captured (0..1): fillers behind it (id 100 + k) fade out, copies (200 + k) fade in.
+uniform vec4 u_move[32];
 in vec2 a_quad; in int a_index;
 out vec2 v_q; out vec4 v_color;
 void main() {
   ivec2 uv = ivec2((a_index & 1023) * 4, a_index >> 10);
   vec4 t0 = texelFetch(u_tex, uv, 0);
-  vec3 p = u_R * t0.xyz + u_t;
-  if (p.z < 0.05) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
-  vec4 t1 = texelFetch(u_tex, uv + ivec2(1, 0), 0);
   vec4 t2 = texelFetch(u_tex, uv + ivec2(2, 0), 0);
+  int obj = int(t2.z + 0.5); float hide = 0.0;
+  if (obj >= 200) { int k = obj - 200; hide = k < 32 ? 1.0 - u_move[k].w : 1.0; obj = 0; }
+  else if (obj >= 100) { int k = obj - 100; hide = k < 32 ? u_move[k].w : 0.0; obj = 0; }
+  vec3 pm = t0.xyz + ((obj > 0 && obj < 32) ? u_move[obj].xyz : vec3(0.0));
+  vec3 p = u_R * pm + u_t;
+  if (p.z < 0.05 || hide > 0.99) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+  vec4 t1 = texelFetch(u_tex, uv + ivec2(1, 0), 0);
   vec4 t3 = texelFetch(u_tex, uv + ivec2(3, 0), 0);
   mat3 S = mat3(t1.x, t1.y, t1.z, t1.y, t1.w, t2.x, t1.z, t2.x, t2.y);
   float iz = 1.0 / p.z;
@@ -82,7 +90,7 @@ void main() {
   vec2 ax2 = min(sqrt(2.0 * l2), 1024.0) * vec2(e1.y, -e1.x);
   vec2 px = vec2(u_focal.x * p.x * iz, u_focal.y * p.y * iz) + u_pp + a_quad.x * ax1 + a_quad.y * ax2;
   gl_Position = vec4(px.x * 2.0 / u_viewport.x, -px.y * 2.0 / u_viewport.y, 0.0, 1.0);
-  v_q = a_quad; v_color = vec4(t3.rgb, t0.w);
+  v_q = a_quad; v_color = vec4(t3.rgb, t0.w * (1.0 - hide));
 }`;
 const SPLAT_FS = `#version 300 es
 precision highp float;
@@ -130,19 +138,35 @@ try { meta = await (await fetch('meta.json')).json(); }
 catch (e) { msg.textContent = '보드에서 장면 정보를 받지 못했습니다. audience_server.py가 실행 중인지 확인하세요.'; return; }
 const want = new URLSearchParams(location.search).get('scene');
 const sceneName = meta.scenes.includes(want) ? want : (meta.scenes.includes('100k') ? '100k' : meta.scenes[0]);
+// scene_live.bin = the scene the renderer is drawing, with the object id of every Gaussian: only with it can
+// dragged objects and the cat be shown where they are. ?scene=300k asks for a static map instead.
+const useLive = meta.live && !want;
+const sceneFile = useLive ? 'scene_live.bin' : 'scene_' + sceneName + '_sh0.bin';
 let buf;
 try {
-  const r = await fetch('scene_' + sceneName + '_sh0.bin');
+  const r = await fetch(sceneFile);
   if (!r.ok) throw new Error('HTTP ' + r.status);
   buf = await r.arrayBuffer();
-} catch (e) { msg.textContent = '장면 파일(scene_' + sceneName + '_sh0.bin)을 받지 못했습니다: ' + e.message; return; }
+} catch (e) { msg.textContent = '장면 파일(' + sceneFile + ')을 받지 못했습니다: ' + e.message; return; }
 
-const N = buf.byteLength / 32;
+const REC = useLive ? 44 : 32;
+const N = Math.floor(buf.byteLength / REC);
 const pos = new Float32Array(N * 3);
+const oid = new Uint16Array(N);          // object id per Gaussian (0 = none; static maps have no ids)
 {
-  const f = new Float32Array(buf), u = new Uint8Array(buf);
+  const dv = new DataView(buf), u = new Uint8Array(buf);
+  const f = useLive ? null : new Float32Array(buf, 0, N * 8);
   const rows = Math.ceil(N / 1024), data = new Float32Array(rows * 4096 * 4);
-  for (let i = 0; i < N; i++) {
+  for (let i = 0; useLive && i < N; i++) {   // 44 bytes: pos, covariance (map frame), rgba, object id
+    const b = i * 44, o = i * 16;
+    const x = dv.getFloat32(b, true), y = dv.getFloat32(b + 4, true), z = dv.getFloat32(b + 8, true);
+    data[o] = x; data[o + 1] = y; data[o + 2] = z; data[o + 3] = u[b + 39] / 255;
+    for (let k = 0; k < 6; k++) data[o + 4 + k] = dv.getFloat32(b + 12 + 4 * k, true);
+    oid[i] = dv.getUint16(b + 40, true); data[o + 10] = oid[i];
+    data[o + 12] = u[b + 36] / 255; data[o + 13] = u[b + 37] / 255; data[o + 14] = u[b + 38] / 255;
+    pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z;
+  }
+  for (let i = 0; !useLive && i < N; i++) {
     const x = f[i * 8], y = f[i * 8 + 1], z = f[i * 8 + 2], sx = f[i * 8 + 3], sy = f[i * 8 + 4], sz = f[i * 8 + 5], b = i * 32;
     let qw = (u[b + 28] - 127.5) / 127.5, qx = (u[b + 29] - 127.5) / 127.5, qy = (u[b + 30] - 127.5) / 127.5, qz = (u[b + 31] - 127.5) / 127.5;
     const qn = 1 / Math.hypot(qw, qx, qy, qz); qw *= qn; qx *= qn; qy *= qn; qz *= qn;
@@ -188,10 +212,14 @@ function splatVao(buffer) {
   return vao;
 }
 const counts = new Uint32Array(65536), depth = new Float32Array(N);
-function backToFront(dir, origin, out) {   // 16-bit counting sort, farthest first
+const moves = new Float32Array(32 * 4);  // per object id: map-frame offset xyz, away 0..1 (from the renderer)
+const moveDepth = new Float32Array(32);
+function backToFront(dir, origin, out) {   // 16-bit counting sort, farthest first (moved objects at their new depth)
   let lo = Infinity, hi = -Infinity;
+  for (let k = 0; k < 32; k++) moveDepth[k] = moves[k * 4] * dir[0] + moves[k * 4 + 1] * dir[1] + moves[k * 4 + 2] * dir[2];
   for (let i = 0; i < N; i++) {
-    const d = (pos[i * 3] - origin[0]) * dir[0] + (pos[i * 3 + 1] - origin[1]) * dir[1] + (pos[i * 3 + 2] - origin[2]) * dir[2];
+    const id = oid[i];
+    const d = (pos[i * 3] - origin[0]) * dir[0] + (pos[i * 3 + 1] - origin[1]) * dir[1] + (pos[i * 3 + 2] - origin[2]) * dir[2] + (id > 0 && id < 32 ? moveDepth[id] : 0);
     depth[i] = d; if (d < lo) lo = d; if (d > hi) hi = d;
   }
   const k = 65535 / Math.max(hi - lo, 1e-9);
@@ -204,9 +232,9 @@ function backToFront(dir, origin, out) {   // 16-bit counting sort, farthest fir
 const orderMain = new Int32Array(N), orderInset = new Int32Array(N);
 const bufMain = gl.createBuffer(), bufInset = gl.createBuffer();
 const vaoMain = splatVao(bufMain), vaoInset = splatVao(bufInset);
-// The viewer's window view never rotates, so its depth order (along the screen normal) is fixed: sort once.
-backToFront(FW, C, orderInset);
-gl.bindBuffer(gl.ARRAY_BUFFER, bufInset); gl.bufferData(gl.ARRAY_BUFFER, orderInset, gl.STATIC_DRAW);
+// The viewer's window view never rotates, so its depth order (along the screen normal) changes only when an object moves.
+function sortInset() { backToFront(FW, C, orderInset); gl.bindBuffer(gl.ARRAY_BUFFER, bufInset); gl.bufferData(gl.ARRAY_BUFFER, orderInset, gl.DYNAMIC_DRAW); }
+sortInset();
 
 // ---------------------------------------------------------------- overlay geometry
 const lineVao = gl.createVertexArray(), lineBuf = gl.createBuffer();
@@ -218,7 +246,7 @@ gl.bindVertexArray(lineVao); gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
 }
 gl.bindVertexArray(null);
 const TRAIL = 120, trail = [];
-const COL = { eye: [1.0, 0.71, 0.33], win: [1.0, 0.88, 0.54], fr: [0.44, 0.84, 1.0], vol: [0.36, 0.42, 0.45], bad: [1.0, 0.42, 0.37] };
+const COL = { eye: [1.0, 0.71, 0.33], win: [1.0, 0.88, 0.54], fr: [0.44, 0.84, 1.0], vol: [0.36, 0.42, 0.45], bad: [1.0, 0.42, 0.37], cat: [1.0, 0.86, 0.25] };
 function buildOverlay(eye, live, tracking) {
   const L = [], T = [];   // line vertices, triangle vertices: x y z r g b a
   const seg = (a, b, c, al, al2) => { L.push(a[0], a[1], a[2], c[0], c[1], c[2], al, b[0], b[1], b[2], c[0], c[1], c[2], al2 === undefined ? al : al2); };
@@ -246,6 +274,15 @@ function buildOverlay(eye, live, tracking) {
   for (const [a, b] of [[0, 2], [0, 3], [1, 2], [1, 3], [0, 4], [0, 5], [1, 4], [1, 5], [2, 4], [2, 5], [3, 4], [3, 5]]) seg(ax[a], ax[b], eyeCol, 1.0);
   for (const [a, b, c] of [[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]]) tri(ax[a], ax[b], ax[c], eyeCol, 0.55);
   seg(eye, [eye[0], eye[1], 0], eyeCol, 0.45, 0.1);
+  // mini-game: a frame around the cat (it is small), red while the viewer can see its face
+  if (cat && showCat) {
+    const g = game || {}, col = g.state === 'found' ? [0.5, 0.88, 0.63] : (g.seen ? COL.bad : COL.cat);
+    const pad = 0.012, c = cat, hx = c[3] + pad, hy = c[4] + pad, hz = c[5] + pad;
+    const cb = (i) => [c[0] + (i & 1 ? hx : -hx), c[1] + (i & 2 ? hy : -hy), c[2] + (i & 4 ? hz : -hz)];
+    for (const [a, b] of [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]) seg(cb(a), cb(b), col, 1.0);
+    seg([c[0], c[1], c[2] + hz], [c[0], c[1], c[2] + hz + 0.10], col, 0.9, 0.0);   // a pointer above it
+    seg(eye, [c[0], c[1], c[2] + c[5] * 0.5], col, g.seen ? 0.8 : 0.0, g.seen ? 0.8 : 0.0);   // the sight line, when it is seen
+  }
   // recent path of the eye
   for (let i = 1; i < trail.length; i++) seg(trail[i - 1], trail[i], eyeCol, 0.6 * (i - 1) / trail.length, 0.6 * i / trail.length);
   return { L: new Float32Array(L), T: new Float32Array(T) };
@@ -283,6 +320,7 @@ const restScreen = [0, (vs.min[1] + vs.max[1]) / 2 * 0.6, (vs.min[2] + vs.max[2]
 const toMap = (s) => add(add(add(C, RT, s[0]), UP, s[1]), NV, s[2]);
 let eye = toMap(restScreen), eyeS = restScreen, tracking = false, limited = false, fps = 0, lastMsg = 0, gauss = 0;
 let lastFrame = null, lastBeat = performance.now(), anchorOff = 0, es = null;
+let cat = null, game = null, showCat = true, movesDirty = false, heldId = 0;   // mini-game / moved objects
 let lastConnect = 0;
 function connect() {
   if (es) es.close();
@@ -296,6 +334,16 @@ function connect() {
     if (d.frame === lastFrame) return;          // a replayed sample is not live data
     lastFrame = d.frame;
     eye = d.eye; eyeS = d.eye_s; tracking = d.tracking; limited = d.limited; fps = d.fps; gauss = d.gaussians; lastMsg = performance.now();
+    if (d.objs && useLive) {   // [id, dx, dy, dz, away, held] per movable object, map frame
+      let held = 0;
+      for (const o of d.objs) {
+        const k = o[0] | 0; if (k <= 0 || k >= 32) continue;
+        for (let j = 0; j < 4; j++) if (Math.abs(moves[k * 4 + j] - o[1 + j]) > 2e-4) { moves[k * 4 + j] = o[1 + j]; movesDirty = true; }
+        if (o[5]) held = k;
+      }
+      heldId = held;
+    }
+    cat = d.cat || null; game = d.game || null;
     // The window rectangle comes from this page's scene_meta.json, the eye from the renderer's scene file: they must agree.
     const q = toMap(eyeS); anchorOff = Math.hypot(q[0] - eye[0], q[1] - eye[1], q[2] - eye[2]);
     const t = trail[trail.length - 1];
@@ -332,6 +380,8 @@ function frame() {
 
   // ---- main (third-person) view
   const { P, r, d, f } = orbitPose();
+  if (movesDirty) { movesDirty = false; sorted = null; sortInset(); }   // an object moved: both depth orders change
+  gl.useProgram(splat.p); gl.uniform4fv(splat.u['u_move[0]'], moves);
   if (!sorted || sorted[0] * f[0] + sorted[1] * f[1] + sorted[2] * f[2] < 0.9995 || Math.hypot(sorted[3] - P[0], sorted[4] - P[1], sorted[5] - P[2]) > 0.01) {
     backToFront(f, P, orderMain);
     gl.bindBuffer(gl.ARRAY_BUFFER, bufMain); gl.bufferData(gl.ARRAY_BUFFER, orderMain, gl.DYNAMIC_DRAW);
@@ -373,6 +423,10 @@ function frame() {
   const cm = (v) => (v * 100).toFixed(1).padStart(6);
   numEl.textContent = live
     ? '좌우 ' + cm(eyeS[0]) + ' cm\n높이 ' + cm(eyeS[1]) + ' cm\n거리 ' + cm(eyeS[2]) + ' cm\n보드 ' + fps.toFixed(0).padStart(3) + ' fps · ' + (gauss / 1e4).toFixed(0) + '만 개'
+      + (game ? '\n\n고양이 숨바꼭질 · ' + ({ ready: '시작 대기', count: '숨는 중…', seek: (game.run ? '도망가는 중! ' : game.seen ? '들켰다! ' : '찾는 중 ') + game.t.toFixed(1) + '초', found: '찾았다! ' + game.t.toFixed(2) + '초' })[game.state]
+        + (game.found ? '\n찾은 횟수 ' + game.found + (game.best > 0 ? ' · 최고 ' + game.best.toFixed(2) + '초' : '') : '') : '')
+      + (heldId ? '\n물체 ' + heldId + ' 옮기는 중' : '')
+      + (useLive ? '' : (meta.live ? '' : '\n(물체 이동 표시 없음: scene_live.bin 없음)'))
       + (anchorOff > 0.005 ? '\n⚠ 창문 위치가 렌더러와 ' + (anchorOff * 100).toFixed(1) + ' cm 다릅니다\n  (scene_meta.json을 맞추세요)' : '')
     : (linked ? '보드에서 눈 위치가 오지 않습니다' : '보드와 연결되지 않았습니다');
 }
@@ -395,6 +449,7 @@ canvas.addEventListener('wheel', e => { e.preventDefault(); cam.dist = Math.max(
 window.addEventListener('keydown', e => {
   if (e.key === '1') setView(VIEWS.side); else if (e.key === '2') setView(VIEWS.top); else if (e.key === '3') setView(VIEWS.behind);
   else if (e.key === 'i' || e.key === 'I') { showInset = !showInset; dirty = true; }
+  else if (e.key === 'c' || e.key === 'C') { showCat = !showCat; dirty = true; }
   else if (e.key === 'f' || e.key === 'F') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); }
 });
 window.addEventListener('resize', () => { dirty = true; });

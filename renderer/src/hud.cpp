@@ -91,6 +91,66 @@ void Hud::draw(const std::vector<std::string>& lines, int vw, int vh, int scale)
         text(4.f + pad, y, l, scale, fg);
         y += lh;
     }
+    flush(vw, vh);
+}
+
+void Hud::drawOverlay(const std::vector<std::string>& big, bool big_top, const std::string& top, int digit, float curtain,
+                      int vw, int vh, int unit, const float* mark, float mark_alpha) {
+    if (!program_) return;
+    verts_.clear();
+    const float W = static_cast<float>(vw), H = static_cast<float>(vh);
+    static const float panel[4] = {0.f, 0.f, 0.f, 0.62f}, white[4] = {1.f, 1.f, 1.f, 1.f},
+                       yellow[4] = {1.f, 0.86f, 0.25f, 1.f}, soft[4] = {0.85f, 0.9f, 0.95f, 1.f};
+    if (curtain > 0.f) {   // premultiplied black: only the alpha counts
+        const float c[4] = {0.f, 0.f, 0.f, std::min(curtain, 1.f)};
+        rect(0.f, 0.f, W, H, c);
+    }
+    if (mark && mark_alpha > 0.f) {   // four corner brackets
+        const float c[4] = {1.f, 0.86f, 0.25f, std::min(mark_alpha, 1.f)};
+        const float t = 3.f * static_cast<float>(unit), x0 = mark[0], y0 = mark[1], x1 = mark[2], y1 = mark[3];
+        const float lx = 0.3f * (x1 - x0), ly = 0.3f * (y1 - y0);
+        for (int k = 0; k < 4; ++k) {
+            const bool right = k & 1, low = k & 2;
+            const float cx = right ? x1 : x0, cy = low ? y1 : y0;
+            rect(right ? cx - lx : cx, low ? cy - t : cy, right ? cx : cx + lx, low ? cy : cy + t, c);   // horizontal arm
+            rect(right ? cx - t : cx, low ? cy - ly : cy, right ? cx : cx + t, low ? cy : cy + ly, c);   // vertical arm
+        }
+    }
+    auto width = [](const std::string& s, int scale) { return static_cast<float>(s.size()) * static_cast<float>(kFontW * scale); };
+    auto centred = [&](const std::string& s, float y, int scale, const float* col) { text(0.5f * (W - width(s, scale)), y, s, scale, col); };
+    if (!top.empty()) {
+        const int sc = 2 * unit;
+        const float w = width(top, sc), pad = 6.f * static_cast<float>(unit), h = static_cast<float>(kFontH * sc);
+        rect(0.5f * (W - w) - pad, pad, 0.5f * (W + w) + pad, 3.f * pad + h, panel);
+        centred(top, 2.f * pad, sc, white);
+    }
+    if (digit > 0) {
+        const std::string s = std::to_string(digit);
+        const int sc = 10 * unit;
+        centred(s, 0.5f * (H - static_cast<float>(kFontH * sc)), sc, yellow);
+    }
+    if (!big.empty()) {
+        // Title 3x the body size; the last line (what to do next) in yellow.
+        const int body = 2 * unit, title = 6 * unit;
+        const float gap = 6.f * static_cast<float>(unit), pad = 14.f * static_cast<float>(unit);
+        float total = 0.f, widest = 0.f;
+        for (size_t i = 0; i < big.size(); ++i) {
+            const int sc = i == 0 ? title : body;
+            total += static_cast<float>(kFontH * sc) + (i ? gap : 0.f);
+            widest = std::max(widest, width(big[i], sc));
+        }
+        float y = big_top ? 2.f * pad : 0.5f * (H - total);
+        rect(0.5f * (W - widest) - pad, y - pad, 0.5f * (W + widest) + pad, y + total + pad, panel);
+        for (size_t i = 0; i < big.size(); ++i) {
+            const int sc = i == 0 ? title : body;
+            centred(big[i], y, sc, i == 0 ? white : (i + 1 == big.size() ? yellow : soft));
+            y += static_cast<float>(kFontH * sc) + gap;
+        }
+    }
+    if (!verts_.empty()) flush(vw, vh);
+}
+
+void Hud::flush(int vw, int vh) {
     glDisable(GL_DEPTH_TEST);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

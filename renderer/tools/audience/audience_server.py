@@ -10,6 +10,11 @@ the viewer's eye, the window (monitor) and the view frustum. A laptop only needs
 
 Files expected next to this script: audience.html, scene_meta.json, scene_<name>_sh0.bin
 (32-byte records written by phaseB/export_web.py).
+
+Moving objects (touch drag, the cat of the mini-game): the renderer writes scene_live.bin here at start-up
+(--audience-scene, done by run_demo.sh): the scene as it draws it, with the object id of every Gaussian. The
+page then loads that file instead of scene_<name>_sh0.bin, and the frame records carry where the objects are
+("objs"), the cat ("cat") and the state of the game ("game"), which are passed on to the page.
 """
 from __future__ import annotations
 
@@ -54,6 +59,9 @@ def udp_loop(sock: socket.socket):
             out = {"eye": d["eye_map"], "eye_s": d["eye"], "tracking": bool(d.get("tracking", True)),
                    "limited": bool(d.get("limited", False)), "fps": d.get("fps", 0), "frame": d.get("frame", 0),
                    "gaussians": d.get("gaussians", 0)}
+            for k in ("objs", "cat", "game"):   # object moves and the mini-game, when the renderer sends them
+                if k in d:
+                    out[k] = d[k]
         except (ValueError, KeyError, TypeError):
             continue   # not a renderer frame record
         POSE.publish(json.dumps(out, separators=(",", ":")))
@@ -67,7 +75,10 @@ def audience_meta() -> dict:
                        "up": w["window_anchor"]["up"], "normal": w["window_anchor"]["normal_towards_viewer"]},
             "eye_volume_max": m["eye_volume_max"]["map_frame"], "eye_volume_max_screen": m["eye_volume_max"]["screen_frame"],
             "crop_box": {"min": m["crop_box"]["min"], "max": m["crop_box"]["max"]},
-            "scenes": sorted(p.name[len("scene_"):-len("_sh0.bin")] for p in HERE.glob("scene_*_sh0.bin"))}
+            "scenes": sorted(p.name[len("scene_"):-len("_sh0.bin")] for p in HERE.glob("scene_*_sh0.bin")),
+            # the renderer's own scene with object ids (44-byte records); its age tells a stale file from a fresh one
+            "live": (HERE / "scene_live.bin").is_file(),
+            "live_bytes": (HERE / "scene_live.bin").stat().st_size if (HERE / "scene_live.bin").is_file() else 0}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -92,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_bytes((HERE / "audience.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/meta.json":
                 self.send_bytes(json.dumps(audience_meta()).encode(), "application/json")
-            elif re.fullmatch(r"/scene_[A-Za-z0-9]+_sh0\.bin", path) and (HERE / path[1:]).is_file():
+            elif (re.fullmatch(r"/scene_[A-Za-z0-9]+_sh0\.bin", path) or path == "/scene_live.bin") and (HERE / path[1:]).is_file():
                 self.send_bytes((HERE / path[1:]).read_bytes(), "application/octet-stream")
             elif path == "/events":
                 self.events()

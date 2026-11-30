@@ -31,6 +31,9 @@ struct FrameStats {
     bool limited = false;       // soft stop engaged
     uint32_t gaussians = 0;
     int width = 0, height = 0;
+    // More members for the live record (audience view): JSON text that starts with a comma, e.g.
+    // ,"objs":[...],"game":{...}. Not written to the CSV.
+    std::string extra;
 };
 
 // GPU timer through EXT_disjoint_timer_query (optional; inactive when the extension is missing).

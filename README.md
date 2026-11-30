@@ -175,6 +175,14 @@ OUTPUT=stream CAMERA=2 ./run_demo.sh track            # board: no display needed
 python touch_view.py --stream 172.20.60.18          # laptop: picture from the board, touches back to it
 ```
 
+**Mini-game: find the cat.** `GAME=1 ./run_demo.sh track` on the board (or `s` in `touch_view.py`) turns
+the scene into hide-and-seek: the cat figure hides behind an object, the player leans to look behind the
+objects or drags them away and taps the cat: `SUCCESS!` and the time it took. The cat hides out of sight of
+where the viewer's eye is, and sneaks to a new hiding place every few seconds and when it has been seen. The
+next tap starts a 3 s count and a new round. The audience view shows all of it live: dragged objects where
+they are, and the cat with a frame around it (red while the viewer can see it). Details: `renderer/README.md`,
+"Mini-game".
+
 ### Testing the link without a camera
 
 ```bash

@@ -25,6 +25,8 @@ add_executable(gs_window_renderer
   src/splat_renderer.cpp
   src/eye_input.cpp
   src/object_drag.cpp
+  src/game.cpp
+  src/cat_visibility.cpp
   src/frame_stream.cpp
   src/stats.cpp
   src/hud.cpp

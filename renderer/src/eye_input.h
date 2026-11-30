@@ -164,10 +164,11 @@ std::unique_ptr<EyeSource> createUdpEyeSource(const std::string& bind_addr, int 
 //   {"touch": "down" | "move" | "up", "uv": [u, v]}     u, v in [0, 1] of the shown picture,
 //                                                        origin top-left, u right, v down
 //   {"touch": "reset"}                                   put the object back where it was captured
+//   {"touch": "game"}                                    mini-game "find the cat" on / off (game.h)
 // Unknown keys are skipped (as for the eye message). "uv" is required for down / move / up.
 // Unlike the eye input, EVERY datagram is used, in arrival order (down / move / up is a sequence).
 struct TouchEvent {
-    enum Phase { kDown, kMove, kUp, kReset } phase = kMove;
+    enum Phase { kDown, kMove, kUp, kReset, kGame } phase = kMove;   // kGame: {"touch": "game"} = mini-game on / off
     float uv[2] = {0, 0};
 };
 bool parseTouchJson(const char* text, TouchEvent& out);
