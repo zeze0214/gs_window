@@ -30,7 +30,8 @@ class MediaPipeBackend:
             urllib.request.urlretrieve(MODEL_URL, model_path)
         self._mp = mp
         self._landmarker = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
-            base_options=mp_python.BaseOptions(model_asset_path=str(model_path)),
+            # 모델을 바이트로 읽어 넘긴다: MediaPipe 가 한글 등 비ASCII 경로의 파일을 직접 열지 못한다 (Windows)
+            base_options=mp_python.BaseOptions(model_asset_buffer=model_path.read_bytes()),
             running_mode=vision.RunningMode.VIDEO,
             num_faces=1,
         ))
