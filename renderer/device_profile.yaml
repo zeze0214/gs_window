@@ -71,6 +71,8 @@ eye:
   reacquire_s: 0.25            # face found again after a return: glide to it with this time constant (0 = jump)
   udp_bind: "127.0.0.1"        # proposal
   udp_port: 47800              # proposal
+  volume_max: null             # [x0, y0, z0, x1, y1, z1] real metres from the screen centre: where the eye may move
+                               # (null = the eye_volume_max of the scene file); outside it the view stops at its faces
 
 # Object move: drag one object of the map by touching the screen (headtrack/touch_view.py sends the taps).
 # The object moves only when the finger moves; moving the head while holding it changes nothing.

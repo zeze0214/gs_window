@@ -186,7 +186,7 @@ bool knownKey(const std::string& k) {
         "display.fullscreen", "display.fullscreen_mode_switch", "display.vsync", "display.hud", "display.window_px",
         "eye.source", "eye.default", "eye.soft_stop_margin_m", "eye.timeout_s", "eye.min_z_m", "eye.udp_bind",
         "eye.return_after_s", "eye.return_time_s", "eye.reacquire_s",
-        "eye.udp_port",
+        "eye.udp_port", "eye.volume_max",
         "mock.trajectory_period_s", "mock.trajectory_overshoot", "mock.bench_cycle_frames", "mock.key_speed_m_s",
         "mock.mouse_m_per_px", "mock.wheel_m_per_step",
         "stats.csv", "stats.jsonl", "stats.udp", "stats.audience_scene",
@@ -976,6 +976,21 @@ int main(int argc, char** argv) {
         return 2;
     }
     const float inv_scale = static_cast<float>(1.0 / scene_scale);
+    {   // eye.volume_max [x0, y0, z0, x1, y1, z1] (real metres from the screen centre, screen frame): the range the
+        // eye may move in, instead of the one in the scene file (where the viewer sits on the day: chair, desk)
+        std::vector<double> v;
+        if (listN("eye.volume_max", 6, v)) {
+            Box3& b = scene.eye_volume_max;
+            for (int i = 0; i < 3; ++i) {
+                b.lo[i] = static_cast<float>(std::min(v[i], v[3 + i])) * inv_scale;
+                b.hi[i] = static_cast<float>(std::max(v[i], v[3 + i])) * inv_scale;
+            }
+            b.valid = true;
+            if (!opt.print_gl) fprintf(stderr, "eye.volume_max: the eye may move in x %.2f..%.2f, y %.2f..%.2f, z %.2f..%.2f m (real)\n",
+                                       std::min(v[0], v[3]), std::max(v[0], v[3]), std::min(v[1], v[4]), std::max(v[1], v[4]),
+                                       std::min(v[2], v[5]), std::max(v[2], v[5]));
+        }
+    }
     if (scene_scale != 1.0 && !opt.print_gl) {
         screen_w_m *= inv_scale;
         screen_h_m *= inv_scale;
