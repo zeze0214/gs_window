@@ -25,10 +25,18 @@
 #                (set screen.width_m / height_m in device_profile.yaml to the laptop's display)
 #   TOUCH=1      0 = no touch input. 1 = take taps from headtrack/touch_view.py on any host (UDP port 47802)
 #                and drag the Rubik Pi box (interact.object_id in device_profile.yaml) along the desk
+#   SCENE_DIR=.  folder with the scene_<SCENE>_sh0.gsw files. A folder made for one monitor (screen pose baked in,
+#                e.g. a tilted portable monitor: renderer/tools/tilt_window.py + pack.py) also holds its
+#                scene_meta.json, which is then given to the audience view and to the face tracker
+#   RENDER_OPTS  more renderer options, e.g. "--set screen.width_m=0.3454 --set screen.height_m=0.1943 --scene-scale 0.65"
+#   WINDOW       dp | hdmi: which display is the window when two are connected (default: USB-C monitor if there is one)
+#   setup.env    a file next to this script with defaults for this board, one per line as  : "${NAME:=value}"
+#                (what is given on the command line wins). Used by the autostart service (tools/autostart.sh).
 #   GAME=0       1 = start with the mini-game "find the cat" on (needs TOUCH=1; s in touch_view.py switches it too)
 set -u
 cd "$(dirname "$0")" || exit 1
 export GSW_PLATFORM=egl          # the SDL path crashes in the Adreno driver; EGL + GBM + KMS works
+[ -f setup.env ] && . ./setup.env   # this board's defaults (monitor, scene folder, game on, ...)
 
 # The renderer drives the display itself (KMS). A desktop session (weston) holds the display and makes the
 # renderer stop with "drmModeSetCrtc: Permission denied": stop it for this boot (user-level service, no sudo).
@@ -41,11 +49,16 @@ fi
 SCENE=${SCENE:-100k}
 QUAD=${QUAD:-small}
 HUD=${HUD:-0}
-scene_file="scene_${SCENE}_sh0.gsw"
+SCENE_DIR=${SCENE_DIR:-.}
+scene_file="$SCENE_DIR/scene_${SCENE}_sh0.gsw"
 [ -f "$scene_file" ] || { echo "error: $scene_file not found in $(pwd)"; exit 1; }
 extent() { [ "$1" = full ] && echo 2.8284271247 || echo 2.2360679775; }
 hud() { [ "$HUD" = 1 ] && echo --hud || echo --no-hud; }
 out_opts=(--fullscreen --fullscreen-mode-switch)
+# Which display is the window when two are connected: WINDOW=dp | hdmi. Default: a monitor on the USB-C port
+# (DisplayPort, e.g. a portable touch monitor) if one is connected, else HDMI.
+if [ -z "${WINDOW:-}" ]; then grep -qs "^connected" /sys/class/drm/card0-DP-1/status && WINDOW=dp || WINDOW=hdmi; fi
+[ "$WINDOW" = dp ] && export GSW_CONNECTOR=DP || export GSW_CONNECTOR=HDMI
 if [ "$OUTPUT" = stream ]; then
     out_opts=(--stream "${STREAM_PORT:-47803}")
     for ip in $(hostname -I); do echo "picture over the network: laptop runs  python touch_view.py --stream $ip"; done
@@ -54,7 +67,8 @@ elif [ "$OUTPUT" != hdmi ]; then
 fi
 touch_opts=()
 if [ "${TOUCH:-1}" != 0 ]; then
-    touch_opts=(--touch --set interact.touch_bind=0.0.0.0)
+    # taps from touch_view.py over the network, and from a touchscreen plugged into this board if there is one
+    touch_opts=(--touch --set interact.touch_bind=0.0.0.0 --set interact.touch_device=auto)
     echo "touch input: UDP port 47802 (laptop: python touch_view.py --capture N --board <this board>)"
     if [ "${GAME:-0}" = 1 ]; then
         touch_opts+=(--game)
@@ -65,6 +79,12 @@ fi
 # Audience view: a laptop on the same network opens http://<this board>:8080/ in a browser and sees the map
 # with the viewer's eye and view frustum. The server keeps running after the renderer stops.
 aud=../audience
+# A scene folder with its own scene_meta.json (another screen pose): the audience view draws the window from it.
+scene_meta=$aud/scene_meta.json
+if [ -f "$SCENE_DIR/scene_meta.json" ] && [ "$SCENE_DIR" != . ]; then
+    scene_meta=$(cd "$SCENE_DIR" && pwd)/scene_meta.json
+    [ -d $aud ] && ! cmp -s "$scene_meta" $aud/scene_meta.json && cp "$scene_meta" $aud/scene_meta.json && echo "audience view: scene_meta.json taken from $SCENE_DIR"
+fi
 port_up() { (exec 3<>/dev/tcp/127.0.0.1/8080) 2>/dev/null; }
 if [ "${AUDIENCE:-1}" != 0 ] && [ -f $aud/audience_server.py ]; then
     if [ "${AUDIENCE:-1}" = restart ] && [ -f $aud/audience.pid ]; then   # e.g. after copying a new server to the board
@@ -95,7 +115,7 @@ run() {   # run <quad> <extra renderer options...>
     local q=$1; shift
     ./gs_window_renderer --scene "$scene_file" --shader-dir shaders --profile device_profile.yaml \
         "${out_opts[@]}" --extent "$(extent "$q")" "$(hud)" --stats-udp 127.0.0.1:47811 "${aud_opts[@]}" \
-        "${touch_opts[@]}" "$@" \
+        "${touch_opts[@]}" ${RENDER_OPTS:-} "$@" \
         2> >(trap '' INT; exec grep --line-buffered -v -E 'Branch|^$|Build Date|QUALCOMM build|Compiler Version|Build Config|Driver Path|Driver Version|Process Name|PFP:|Pre-rotation|MSM_GEM_NEW|GEM Handle' >&2)
 }
 
@@ -131,7 +151,7 @@ case "$mode" in
                         && echo "webcam /dev/video${CAMERA:-0}: dim-light frame-rate drop off (CAM_FULL_FPS=0 keeps it)"
                 fi
                 (cd "$ht" && exec "$py" eye_sender.py --backend litert --model "${TRACK_MODEL:-face_landmark_detector.tflite}" \
-                    ${TRACK_SRC:---camera ${CAMERA:-0}} --quiet --scene-meta ../gs_window/audience/scene_meta.json) 2>&1 | sed -u 's/^/[track] /' &
+                    ${TRACK_SRC:---camera ${CAMERA:-0}} --quiet --scene-meta "$scene_meta") 2>&1 | sed -u 's/^/[track] /' &
                 trap 'pkill -f "[e]ye_sender.py" 2>/dev/null' EXIT
                 run "$QUAD" --eye-source udp ;;
     ab)         secs=${2:-12}

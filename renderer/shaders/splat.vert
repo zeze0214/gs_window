@@ -41,6 +41,11 @@ const int FILLER_BASE = 100;     // = kFillerBase in splat_renderer.h
 // Copies of background from beside the hole behind object k (kCopyBase + k) appear by u_obj_away[k].
 const int COPY_BASE = 200;       // = kCopyBase in splat_renderer.h
 uniform float u_obj_away[MAX_OBJECTS];
+// Another camera (the audience view, e.g. looking down from above): positions and covariances are turned into
+// its frame, p' = u_view * (p - u_view_origin), and drawn there as through a window at z' = 0. Identity = the
+// screen itself.
+uniform mat3 u_view;
+uniform vec3 u_view_origin;
 
 flat out vec4 v_color;           // rgb, opacity
 out vec2 v_uv;                   // position inside the quad in units of sigma
@@ -62,7 +67,13 @@ void main() {
         obj = 0;
     }
     vec4 mv = (obj > 0 && obj < MAX_OBJECTS) ? u_obj_move[obj] : vec4(0.0);
-    vec3 pos = a_pos + mv.xyz;
+    vec3 pos = u_view * (a_pos + mv.xyz - u_view_origin);
+    mat3 S = mat3(a_cov_a.x, a_cov_a.y, a_cov_a.z,
+                  a_cov_a.y, a_cov_b.x, a_cov_b.y,
+                  a_cov_a.z, a_cov_b.y, a_cov_b.z);    // symmetric
+    mat3 Sv = u_view * S * transpose(u_view);
+    vec3 cov_a = vec3(Sv[0][0], Sv[1][0], Sv[2][0]);   // xx, xy, xz
+    vec3 cov_b = vec3(Sv[1][1], Sv[2][1], Sv[2][2]);   // yy, yz, zz
     vec3 t = pos - u_eye;                   // eye -> Gaussian
     float depth = -t.z;                     // distance in front of the eye plane (> 0 when visible)
     float opacity = a_sh0_opacity.a * (1.0 - hide);
@@ -89,12 +100,12 @@ void main() {
     // Jacobian rows of (x, y, z) -> pixel (y up):  d(depth)/dz = -1.
     vec3 j0 = vec3(focal.x * rz, 0.0, focal.x * rc.x * rz);
     vec3 j1 = vec3(0.0, focal.y * rz, focal.y * rc.y * rz);
-    vec3 s0 = vec3(dot(a_cov_a, j0),
-                   a_cov_a.y * j0.x + a_cov_b.x * j0.y + a_cov_b.y * j0.z,
-                   a_cov_a.z * j0.x + a_cov_b.y * j0.y + a_cov_b.z * j0.z);   // Sigma * j0
-    vec3 s1 = vec3(dot(a_cov_a, j1),
-                   a_cov_a.y * j1.x + a_cov_b.x * j1.y + a_cov_b.y * j1.z,
-                   a_cov_a.z * j1.x + a_cov_b.y * j1.y + a_cov_b.z * j1.z);   // Sigma * j1
+    vec3 s0 = vec3(dot(cov_a, j0),
+                   cov_a.y * j0.x + cov_b.x * j0.y + cov_b.y * j0.z,
+                   cov_a.z * j0.x + cov_b.y * j0.y + cov_b.z * j0.z);   // Sigma * j0
+    vec3 s1 = vec3(dot(cov_a, j1),
+                   cov_a.y * j1.x + cov_b.x * j1.y + cov_b.y * j1.z,
+                   cov_a.z * j1.x + cov_b.y * j1.y + cov_b.z * j1.z);   // Sigma * j1
     float A = dot(j0, s0) + u_params.y;
     float B = dot(j0, s1);
     float C = dot(j1, s1) + u_params.y;

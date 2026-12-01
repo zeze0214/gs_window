@@ -1,0 +1,21 @@
+# gs_window demo at boot (Rubik Pi 3): see autostart.sh.
+#   sudo cp gs-window.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable gs-window
+# The board's desktop (weston) would hold the display: the demo board does not start it any more
+#   sudo systemctl disable weston-autostart.service        (enable it again to get the desktop back)
+[Unit]
+Description=gs_window demo (window renderer, face tracking, audience view)
+After=multi-user.target network.target weston-autostart.service
+
+[Service]
+User=ubuntu
+SupplementaryGroups=input video render
+Environment=HOME=/home/ubuntu
+WorkingDirectory=/home/ubuntu/gs_window/renderer
+# (+ = as root) a desktop that is running anyway (started by hand) lets go of the display
+ExecStartPre=+-/usr/bin/systemctl stop weston-autostart.service
+ExecStart=/home/ubuntu/gs_window/renderer/autostart.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

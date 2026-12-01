@@ -78,6 +78,9 @@ interact:
   touch: false                 # true / --touch: take touch events on touch_bind:touch_port
   touch_bind: "127.0.0.1"      # run_demo.sh uses 0.0.0.0 (the laptop sends over Wi-Fi)
   touch_port: 47802
+  touch_device: ""             # a touchscreen plugged into this machine (a touch monitor on the board): "auto" = the
+                               # first one found in /dev/input, or "/dev/input/eventN". run_demo.sh uses auto.
+                               # Taps over the network (touch_view.py) keep working next to it.
   object_id: 6                 # scene_meta.json "objects": 6 = rubik_pi_box_upright (2026-11-13 map)
   objects: [6, 4, 5, 10]       # all movable objects (overrides object_id): box, green scarf, coffee cup, black cat;
                                # a touch picks the one nearest the eye along the finger's ray
@@ -103,6 +106,8 @@ interact:
 # tap starts the count for a new round. s in touch_view.py = game on / off (g on a desktop build of the renderer, where s moves the eye).
 game:
   enabled: false               # true / --game (run_demo.sh GAME=1): the game is on from the start
+  button: true                 # a touch button in the lower right corner of the picture switches the game on / off
+                               # (PLAY GAME / EXIT GAME): for a touch monitor on the board, where there is no keyboard
   cat_object: 10               # the object that hides; must be in interact.objects (10 = black_cat_figure)
   spots: null                  # extra hide places as [x1, y1, x2, y2, ...] in the MAP frame (m, on the desk), tried next
                                # to the places the renderer finds behind the movable objects. null = the four
@@ -112,16 +117,37 @@ game:
   seed: 0                      # 0 = a different order every run
   move_every_s: 7              # the cat sneaks to another hidden place this often during a round (30 % more or less);
                                # 0 = it stays where it hid
-  flee_after_s: 0.3            # its face in view for this long without a tap: it runs off to hide again; 0 = it stays
-  run_speed_m_s: 0.3           # how fast it runs (it can be tapped on the way)
+  flee_after_s: 0.1            # any of it (2 points of its face or outline) in view this long without a tap: it runs off; 0 = it stays
+  run_speed_m_s: 0.5           # how fast it runs (it can be tapped on the way)
   keep_off: [2]                # objects the cat keeps away from: it never stands on them, never goes behind their
                                # front edge, and does not run across that area (2 = keyboard, 2026-11-13 map)
-  ears_ok: [4]                 # objects too low to cover the whole cat: behind them it may hide with the tips of its
-                               # ears showing (4 = scarf). Behind every other object it has to be hidden completely.
+  overlap_ok: [4]             # objects the cat may press into at their back (4 = scarf: too low to cover it otherwise;
+                               # that part of it is never seen from behind) ...
+  overlap_m: 0.03              # ... by up to this much (m)
+  ears_ok: []                  # objects too low to cover the whole cat behind which the tips of its ears may show
+                               # (e.g. [4] = scarf). Empty: hidden completely everywhere (checked against all of its Gaussians).
                                # The object to hide behind is drawn with the same chance for each movable object.
 
 # Network picture: no display on the board, the frames go as JPEG over TCP to headtrack/touch_view.py
 # --stream on a laptop, whose screen is then the window (screen.* must be the laptop's display size).
+audience:
+  # Third-person view on a second display (the board: HDMI to a projector while the window is the USB-C monitor).
+  # The renderer draws it itself (the desk seen by another camera, the window, the player's eye and what it sees,
+  # the range the eye may move in, the webcam, the cat, the player's picture in a corner).
+  display: auto                # auto = the other connected display if there is one; off
+  mode_px: [1920, 1080]        # display mode asked for (the closest one is taken)
+  area: 0.8                    # part of the display used, centred (a projector is not sharp to its edges)
+  camera: orbit                # orbit = from above at an angle, swinging around the map; top = straight down
+  orbit_elev_deg: 50           # orbit: angle over the desk
+  orbit_swing_deg: 70          # orbit: to either side of the player's side (the map was captured from the front); 360 = all round
+  orbit_period_s: 40           # orbit: there and back
+  top_height: 2.4              # camera distance from the point it looks at [real m]
+  top_span: 2.0                # height of the desk area shown there [real m]
+  top_center: 0.0              # that point: the desk below the screen's lower edge, moved this far into the scene [real m]
+  render_scale: 1.0            # scene drawn at this part of the display resolution
+  every_n_frames: 2            # picture on the second display every n window frames
+  redraw_frames: 6             # scene drawn again at most every n frames (it costs as much GPU time as the window)
+
 stream:
   port: 0                      # 0 = off (display output); run_demo.sh OUTPUT=stream / --stream uses 47803
   bind: "0.0.0.0"

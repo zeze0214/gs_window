@@ -86,9 +86,15 @@ def eye_position_camera(lm: np.ndarray, cam: Camera, ipd_mm: float, foreshorten:
 
 
 def camera_to_screen(p_cam: np.ndarray, cam: Camera, screen: Screen) -> np.ndarray:
-    """카메라는 관람자를 마주 보므로 화면 좌표계와 z축 기준 180° 돌아 있다."""
+    """카메라는 관람자를 마주 보므로 화면 좌표계와 z축 기준 180° 돌아 있다.
+    광축이 화면 법선보다 pitch_up_deg 만큼 위를 향하면(x축 둘레 회전) 그만큼 돌려서 화면 좌표계로 옮긴다."""
     cx, cy, cz = cam.position_mm(screen)
-    return np.array([cx - p_cam[0], cy - p_cam[1], cz + p_cam[2]])
+    x, y, z = -p_cam[0], -p_cam[1], p_cam[2]          # 화면과 나란한 카메라 기준: x 오른쪽, y 위, z 관람자 쪽
+    pitch = np.radians(getattr(cam, "pitch_up_deg", 0.0))
+    if pitch:
+        c, s = np.cos(pitch), np.sin(pitch)
+        y, z = y * c + z * s, -y * s + z * c           # 광축 위의 점 (0, 0, z) -> (0, z sin, z cos)
+    return np.array([cx + x, cy + y, cz + z])
 
 
 def depth_sigma(z_mm: float, cam: Camera, ipd_mm: float, sigma_px: float = 0.7) -> float:

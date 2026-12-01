@@ -181,5 +181,11 @@ public:
     virtual std::string status() const = 0;
 };
 std::unique_ptr<TouchSource> createUdpTouchSource(const std::string& bind_addr, int port, std::string& err);
+// A touchscreen plugged into this machine (Linux evdev), for a touch monitor on the board: no laptop, no
+// network. device = "/dev/input/eventN", or "auto" = the first device that reports multi-touch positions and
+// is a direct-input device (a screen, not a touchpad). The first finger is the touch: down / move / up with
+// uv = position / range of the panel (origin top-left). While the finger rests, the position is repeated every
+// 0.2 s so that a held object is not released. The user needs read access to the device (group "input").
+std::unique_ptr<TouchSource> createEvdevTouchSource(const std::string& device, std::string& err);
 
 }  // namespace gsw

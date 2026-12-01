@@ -19,6 +19,88 @@ SplatRenderer::~SplatRenderer() {
     if (vbo_inst_) glDeleteBuffers(1, &vbo_inst_);
     if (vbo_sh1_) glDeleteBuffers(1, &vbo_sh1_);
     if (vao_) glDeleteVertexArrays(1, &vao_);
+    if (vbo_inst_alt_) glDeleteBuffers(1, &vbo_inst_alt_);
+    if (vbo_sh1_alt_) glDeleteBuffers(1, &vbo_sh1_alt_);
+    if (vao_alt_) glDeleteVertexArrays(1, &vao_alt_);
+}
+
+void SplatRenderer::bindInstanceAttribs(GLuint vbo_inst, GLuint vbo_sh1) {
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_quad_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_inst);
+    const GLsizei stride = kInstFloats * sizeof(float);
+    const int sizes[4] = {3, 3, 3, 4};
+    size_t off = 0;
+    for (int a = 0; a < 4; ++a) {
+        glEnableVertexAttribArray(1 + a);
+        glVertexAttribPointer(1 + a, sizes[a], GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(off));
+        glVertexAttribDivisor(1 + a, 1);
+        off += sizes[a] * sizeof(float);
+    }
+    glEnableVertexAttribArray(8);   // object id
+    glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(off));
+    glVertexAttribDivisor(8, 1);
+    if (vbo_sh1) {
+        glBindBuffer(GL_ARRAY_BUFFER, vbo_sh1);
+        for (int a = 0; a < 3; ++a) {
+            glEnableVertexAttribArray(5 + a);
+            glVertexAttribPointer(5 + a, 3, GL_FLOAT, GL_FALSE, kSh1Floats * sizeof(float),
+                                  reinterpret_cast<const void*>(static_cast<size_t>(a) * 3 * sizeof(float)));
+            glVertexAttribDivisor(5 + a, 1);
+        }
+    }
+}
+
+std::vector<uint32_t> SplatRenderer::altOrder(const float towards[3]) const {
+    std::vector<uint32_t> order(count_);
+    std::iota(order.begin(), order.end(), 0u);
+    std::vector<float> key(count_);
+    for (uint32_t i = 0; i < count_; ++i) {
+        const float* p = &scene_->pos[3 * static_cast<size_t>(i)];
+        key[i] = p[0] * towards[0] + p[1] * towards[1] + p[2] * towards[2];   // farthest from the camera first
+    }
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return key[a] < key[b] || (key[a] == key[b] && a < b); });
+    return order;
+}
+
+bool SplatRenderer::setAltOrder(const float towards[3], std::string& err) {
+    return uploadAltOrder(altOrder(towards), err);
+}
+
+bool SplatRenderer::uploadAltOrder(const std::vector<uint32_t>& order, std::string& err) {
+    if (order.size() != count_) {
+        err = "order of the wrong size";
+        return false;
+    }
+    std::vector<float> inst(base_.size());
+    for (uint32_t i = 0; i < count_; ++i)
+        std::memcpy(&inst[static_cast<size_t>(i) * kInstFloats], &base_[static_cast<size_t>(order[i]) * kInstFloats],
+                    kInstFloats * sizeof(float));
+    if (!vao_alt_) {
+        glGenVertexArrays(1, &vao_alt_);
+        glGenBuffers(1, &vbo_inst_alt_);
+        if (has_sh1_) glGenBuffers(1, &vbo_sh1_alt_);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_inst_alt_);
+    glBufferData(GL_ARRAY_BUFFER, inst.size() * sizeof(float), inst.data(), GL_STATIC_DRAW);
+    if (has_sh1_) {
+        std::vector<float> sh1(scene_->sh1.size());
+        for (uint32_t i = 0; i < count_; ++i)
+            std::memcpy(&sh1[static_cast<size_t>(i) * kSh1Floats], &scene_->sh1[static_cast<size_t>(order[i]) * kSh1Floats],
+                        kSh1Floats * sizeof(float));
+        glBindBuffer(GL_ARRAY_BUFFER, vbo_sh1_alt_);
+        glBufferData(GL_ARRAY_BUFFER, sh1.size() * sizeof(float), sh1.data(), GL_STATIC_DRAW);
+    }
+    glBindVertexArray(vao_alt_);
+    bindInstanceAttribs(vbo_inst_alt_, has_sh1_ ? vbo_sh1_alt_ : 0);
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (glGetError() != GL_NO_ERROR) {
+        err = "GL error while uploading the second order";
+        return false;
+    }
+    return true;
 }
 
 bool SplatRenderer::init(const Scene& scene, const std::string& shader_dir, int sh_degree_max, std::string& err) {
@@ -39,6 +121,8 @@ bool SplatRenderer::init(const Scene& scene, const std::string& shader_dir, int 
     u_color_max_ = glGetUniformLocation(program_, "u_color_max");
     u_obj_move_ = glGetUniformLocation(program_, "u_obj_move");
     u_obj_away_ = glGetUniformLocation(program_, "u_obj_away");
+    u_view_ = glGetUniformLocation(program_, "u_view");
+    u_view_origin_ = glGetUniformLocation(program_, "u_view_origin");
 
     // Interleave the per-Gaussian attributes (file order = back to front).
     base_.resize(static_cast<size_t>(count_) * kInstFloats);
@@ -217,15 +301,26 @@ void SplatRenderer::draw(const RenderParams& p) {
     glUniform3f(u_near_far_aware_, p.near_m, p.far_m, p.opacity_aware_extent ? 1.0f : 0.0f);
     glUniform1i(u_sh_degree_, (p.sh_degree >= 1 && has_sh1_) ? 1 : 0);
     // map_from_screen is stored row-major; GL wants column-major -> transpose = GL_FALSE with swapped indices.
+    // With another camera the SH direction is in its frame: map_from_screen * view^T.
     const float* m = scene_->map_from_screen;
-    const float rot[9] = {m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]};
+    const float* v = p.view_rot;
+    float mv[3][3];   // row-major M * V^T
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            mv[r][c] = p.view ? m[4 * r] * v[3 * c] + m[4 * r + 1] * v[3 * c + 1] + m[4 * r + 2] * v[3 * c + 2] : m[4 * r + c];
+    const float rot[9] = {mv[0][0], mv[1][0], mv[2][0], mv[0][1], mv[1][1], mv[2][1], mv[0][2], mv[1][2], mv[2][2]};
     glUniformMatrix3fv(u_map_from_screen_, 1, GL_FALSE, rot);
+    static const float ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const float* vr = p.view ? v : ident;
+    const float view_cm[9] = {vr[0], vr[3], vr[6], vr[1], vr[4], vr[7], vr[2], vr[5], vr[8]};   // column-major
+    glUniformMatrix3fv(u_view_, 1, GL_FALSE, view_cm);
+    glUniform3f(u_view_origin_, p.view ? p.view_origin[0] : 0.f, p.view ? p.view_origin[1] : 0.f, p.view ? p.view_origin[2] : 0.f);
     glUniform2f(u_alpha_limits_, p.alpha_min, p.alpha_max);
     glUniform1f(u_color_max_, p.color_max);
     glUniform4fv(u_obj_move_, kMaxObjects, &p.obj_move[0][0]);
     glUniform1fv(u_obj_away_, kMaxObjects, p.obj_away);
 
-    glBindVertexArray(vao_);
+    glBindVertexArray(p.alt_order && vao_alt_ ? vao_alt_ : vao_);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count_));
     glBindVertexArray(0);
     glDisable(GL_BLEND);

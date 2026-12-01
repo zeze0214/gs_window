@@ -186,7 +186,7 @@ def main():
     ap.add_argument("--beta", type=float, default=0.02, help="oneeuro: cut-off increase per mm/s of head speed")
     ap.add_argument("--min-dist-mm", type=float, default=150.0,
                     help="a face closer to the camera than this is not plausible: treated as lost")
-    ap.add_argument("--max-dist-mm", type=float, default=1200.0,
+    ap.add_argument("--max-dist-mm", type=float, default=2000.0,
                     help="a face farther than this is not the viewer (someone behind, a picture): treated as lost")
     ap.add_argument("--latency-ms", type=float, default=40.0, help="delay compensated by the Kalman prediction")
     ap.add_argument("--no-kalman", action="store_true", help="same as --filter none")
@@ -262,6 +262,9 @@ def main():
                 p_cam = g.eye_position_camera(lm, cam, viewer.ipd_mm, head.foreshortening(lm))
                 if not (args.min_dist_mm <= p_cam[2] <= args.max_dist_mm):
                     lm = None                                  # not a plausible face (half a face at the edge, ...)
+                    # and the tracker must look for the face afresh: kept on the same region it would find the same
+                    # implausible "face" in every frame and never get the real one back
+                    getattr(backend, "reset", lambda: None)()
             if lm is not None:
                 raw = g.camera_to_screen(p_cam, cam, screen)
                 if args.filter == "none":

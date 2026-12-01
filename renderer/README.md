@@ -360,19 +360,26 @@ one hiding place to the next; the player leans to look behind the objects or dra
   leaves the cat where it is.
 * The cat sneaks around during the round (main loop, `CatRun`):
   * by itself every `game.move_every_s` (7 s, 30 % more or less);
-  * when it has been seen: its face in view for `game.flee_after_s` (0.3 s) without a tap
-    (`CatVisibility::faceVisible`: every third frame, rays from the current eye to 6 points on its head,
-    through the screen rectangle, objects where they have been dragged to; 4 of the 6 free = in view).
-  It then runs (`game.run_speed_m_s`, 0.3 m/s, in little hops, in a straight line) to another place that
-  the viewer cannot see from where they are at that moment, behind the objects where they are now. It can
-  be tapped on the way. If there is no hidden place (everything dragged away) it stays and tries again every
-  second. `0` switches either off. This search is limited to 40 ms.
+  * when it has been seen: a bit of it in view for `game.flee_after_s` (0.1 s) without a tap
+    (`faceVisible` / `outlineVisible`: every second frame, rays from the current eye through the screen
+    rectangle to 6 points on its head and to its outline points, objects where they have been dragged to; 2 of
+    either free = in view), or an object dragged into it (`pushedByObject`).
+  It then runs (`game.run_speed_m_s`, 0.5 m/s, in little hops, in a straight line) to another place that
+  the viewer cannot see from where they are at that moment: behind the objects still in place first, every
+  second try also behind the ones that have been moved (never behind the one being dragged). If no place is
+  fully hidden from this eye (a high eye, low objects) it runs to the best covered one behind an object (at
+  least half of its outline covered) and stays there for 2 s. It can be tapped on the way. `0` switches either
+  off. This search is limited to 90 ms (on the board a few dozen places per object, in random order).
 * Where the cat hides (`CatVisibility::findHidingPlace`): out of sight of the viewer's eye at that moment. Rays
-  from the eye to 9 points on the cat are followed through the map's Gaussians, blended as the renderer does:
+  from the eye to points on the cat's outline (per cell of a 4 x 5 grid over it, its Gaussian nearest to the
+  viewer: ear tips, sides, legs; 17 in the 2026-11-13 map) are followed through the map's Gaussians, blended as the renderer does:
   it draws back to front by the screen z of the centres, so what covers the cat is every Gaussian whose centre
   is nearer to the viewer than the cat's front, with the opacity it has where the ray passes it. A place counts
   only if every ray is blocked (less than 15 % of the light gets through), also from 3 cm to the left, to the
-  right and higher, so a small head move does not give it away.
+  right and higher, so a small head move does not give it away. A place that passes is then checked against
+  all of the cat's solid Gaussians (245, thinned out; none may get more than half the light through), and
+  after every hide the log says how many of them show from the eye (`game: check (hidden): 0 of 245 ...`).
+  Checked on the laptop (tilted P158FT scene, eye moving, 36 rounds): none showed.
   * Candidates: around each movable object, from the middle of its box to 12 cm behind it and up to 4 cm beyond
     its sides (steps of 1.2 x 0.6 cm), plus `game.spots`. Boxes only say where to look. Whether the cat fits is
     measured from the map: the space it would take up (its footprint, from 1.5 cm above the desk to the top of
@@ -381,11 +388,11 @@ one hiding place to the next; the player leans to look behind the objects or dra
     rim of the cup's lid), nor does what the capture never saw (the back of the cup near the desk). It always
     stands on the desk. The list is built once at start-up (about 0.5 s). In each search the places right
     against the back of their object are tried first: they are the best hidden ones.
-  * Behind the scarf only (`game.ears_ok`, object 4): it is too low to cover the whole cat (5-7 cm high, the cat
-    5.2 cm), so a place there counts if the cat is covered up to its face, from the eye and 3 cm to either side,
-    and only the tips of the ears may show (`the ear tips may show` in the log). Behind the cup and the box the
-    cat has to be hidden completely. Moving the scarf towards the viewer would not help (computed: 0.1-0.2 cm
-    less cover per 5 cm); standing right against its back does.
+  * The scarf (object 4) is too low to cover the whole cat from a normal eye height (5-7 cm high, the cat 5 cm),
+    and right behind it there are only 1-2 cm of desk before the keyboard. So the cat may press up to 3 cm into
+    the scarf's back (`game.overlap_ok: [4]`, `game.overlap_m`: the scarf's own Gaussians do not count as taking
+    up the space there; that part of the scarf is never seen from behind). Then it is fully hidden there too.
+    `game.ears_ok` (empty by default) would instead let the ear tips show behind an object.
   * Never on or behind the keyboard (`game.keep_off`, object 2): the keyboard's front edge is measured per
     centimetre across it (it lies at an angle: an axis-aligned box would swallow the free strip of desk in front
     of it), and nothing of the cat may be at or behind that edge; a run in the middle of a round does not cross
@@ -431,6 +438,54 @@ one hiding place to the next; the player leans to look behind the objects or dra
   With the HUD on, one more line shows the game state. On exit the renderer prints how many cats were found
   and the best time.
 * `--selftest` covers the rules (states, clock, double tap, a new spot every round) and the `game` message.
+
+## Touch monitor on the board (no laptop)
+
+A portable touch monitor on the board's USB-C port can be the window and the touch input at once (checked with
+a BitM P158FT, 15.6", 344 x 194 mm: the board shows it as DRM connector `DP-1` with a 1280x720 mode, and its
+touch panel as the input device "WingCool Inc. TouchScreen").
+
+* Touch: `interact.touch_device: auto` (run_demo.sh sets it) reads the first touchscreen in `/dev/input` directly
+  (Linux evdev, first finger only; `src/eye_input.cpp`). The user has to be in the group `input`
+  (`sudo usermod -aG input ubuntu`). Taps over the network (`touch_view.py`) keep working next to it.
+* Game on / off without a keyboard: the button `PLAY GAME` / `EXIT GAME` in the lower right corner of the picture
+  (`game.button`).
+* Which display is the window when two are connected: `WINDOW=dp|hdmi` for run_demo.sh (`GSW_CONNECTOR` for the
+  renderer); by default the USB-C monitor if there is one, else HDMI.
+* A screen that leans back (the monitor on its own stand): `tools/tilt_window.py` writes a `scene_meta.json` with
+  the window turned about its bottom edge (`--tilt-deg 15`, or `--rise-over-run 15 4` = 15 cm up per 4 cm back),
+  and `pack.py --meta` packs the scenes for it. The virtual desk stays level. The mini-game works in a level
+  frame internally (`cat_visibility.h`), so the cat stays on the desk; checked at 15 degrees: 12 rounds, places
+  behind the scarf, the cup and the box, no height error.
+* Smaller screen: `render.scene_scale` (0.65 for this monitor) shows the whole map; the eye volume shrinks with
+  it, so `tilt_window.py --eye-z-max 1.0` allows the eye up to 65 cm from the screen instead of 39 cm.
+* One setup per monitor: a scene folder (`SCENE_DIR`, with its own `scene_meta.json`) and `setup.env` next to
+  run_demo.sh (`tools/setup_p158ft.env` is the one for this monitor).
+* Start at boot: `tools/autostart.sh` + `tools/gs-window.service` (enabled on the team's board, with the board's
+  desktop `weston-autostart` disabled). First a boot check: the USB-C monitor (`dp`), its touch panel (`touch`), the
+  webcam (`webcam`) and HDMI (`hdmi`) are waited for up to 120 s; if one is missing then, the board reboots, at most
+  5 times in a row, then the demo runs with what there is (`WATCHDOG_REQUIRE`, `WATCHDOG_WAIT`,
+  `WATCHDOG_MAX_REBOOTS` in setup.env; `~/gs_window/NO_REBOOT` switches the reboots off). Then `./run_demo.sh track`
+  whenever a display is connected; it stops after three quick failures in a row, `~/gs_window/NO_AUTOSTART`
+  switches it off. `power_log.sh` runs next to it (supply voltages in `~/gs_window/power.log`).
+* Power: the monitor needs its own charger on its second USB-C port. Powered by the board alone it reset the board
+  (the board's USB-C port gives 5 V 1.5 A; Thundercomm: no displays on the board's USB ports, the board itself wants
+  a 12 V PD supply). With its own charger the monitor even powers the board through the cable.
+* Plug the monitor in after the board has booted: plugged in at boot, its touch panel (a USB hub inside it) often
+  does not come up. The renderer looks for the touch panel again every 2 s, so a late one is taken.
+* Webcam (Logitech C270): `dfov_deg: 55` in the board's `headtrack/calib.json` (the default 87 made every distance
+  about half the real one, and the parallax too strong). Clipped on top of a tilted monitor the tracker assumes the
+  camera looks along the screen normal; if it looks level instead, set `pitch_up_deg` (-15 for a screen leaning back
+  15 degrees) and `offset_front_mm`, or turn the webcam flush with the monitor.
+* Audience view on HDMI (`audience:` in device_profile.yaml): with a second display connected the renderer draws a
+  third-person view there itself (one process holds the display hardware, so a browser cannot show anything on the
+  HDMI): the map seen from above at an angle, the camera swinging slowly around it, with the window, the player's
+  eye and what it sees, the range the eye may move in, the webcam, the cat (yellow hidden, red seen, green found)
+  and the player's picture in the corner; 1920x1080, the middle 80 % of it (for a projector). The scene is drawn
+  only when something has moved and at most every 6 frames, while the window's picture waits for its vblank
+  (`swapStart` / `swapFinish`): the window keeps 60 fps (median 16.7 ms; one late frame when the scene is redrawn).
+  The camera's draw order is sorted again on another thread every 2 degrees it turns.
+  `GSW_AUX_PNG=file` writes one picture of it (debugging from afar).
 
 ## Network picture (no display on the board)
 

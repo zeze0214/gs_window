@@ -1,6 +1,7 @@
 #include "hud.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "font8x16.h"
 #include "gl_util.h"
@@ -148,6 +149,59 @@ void Hud::drawOverlay(const std::vector<std::string>& big, bool big_top, const s
         }
     }
     if (!verts_.empty()) flush(vw, vh);
+}
+
+void Hud::drawButton(const std::string& label, float u0, float v0, float u1, float v1, bool active, int vw, int vh, int unit) {
+    if (!program_) return;
+    verts_.clear();
+    const float x0 = u0 * static_cast<float>(vw), y0 = v0 * static_cast<float>(vh), x1 = u1 * static_cast<float>(vw), y1 = v1 * static_cast<float>(vh);
+    static const float edge_on[4] = {1.f, 0.86f, 0.25f, 0.95f}, edge_off[4] = {0.85f, 0.9f, 0.95f, 0.8f}, fill[4] = {0.f, 0.f, 0.f, 0.6f},
+                       text_on[4] = {1.f, 0.86f, 0.25f, 1.f}, text_off[4] = {1.f, 1.f, 1.f, 1.f};
+    const float t = 2.f * static_cast<float>(unit);
+    rect(x0, y0, x1, y1, active ? edge_on : edge_off);
+    rect(x0 + t, y0 + t, x1 - t, y1 - t, fill);
+    int sc = 2 * unit;   // the largest text that fits
+    while (sc > 1 && static_cast<float>(label.size()) * static_cast<float>(kFontW * sc) > (x1 - x0) - 4.f * t) --sc;
+    const float w = static_cast<float>(label.size()) * static_cast<float>(kFontW * sc), h = static_cast<float>(kFontH * sc);
+    text(0.5f * (x0 + x1 - w), 0.5f * (y0 + y1 - h), label, sc, active ? text_on : text_off);
+    flush(vw, vh);
+}
+
+namespace {
+void premul(const float in[4], float out[4]) {
+    for (int i = 0; i < 3; ++i) out[i] = in[i] * in[3];
+    out[3] = in[3];
+}
+}  // namespace
+
+void Hud::shapeLine(float x0, float y0, float x1, float y1, float width, const float rgba[4]) {
+    float c[4];
+    premul(rgba, c);
+    const float dx = x1 - x0, dy = y1 - y0, len = std::sqrt(dx * dx + dy * dy);
+    if (!(len > 1e-3f)) return;
+    const float nx = -dy / len * 0.5f * width, ny = dx / len * 0.5f * width;
+    const float v[6][2] = {{x0 + nx, y0 + ny}, {x1 + nx, y1 + ny}, {x0 - nx, y0 - ny},
+                           {x1 + nx, y1 + ny}, {x1 - nx, y1 - ny}, {x0 - nx, y0 - ny}};
+    for (const auto& p : v) verts_.insert(verts_.end(), {p[0], p[1], -1.f, -1.f, c[0], c[1], c[2], c[3]});
+}
+
+void Hud::shapeRect(float x0, float y0, float x1, float y1, const float rgba[4]) {
+    float c[4];
+    premul(rgba, c);
+    rect(x0, y0, x1, y1, c);
+}
+
+void Hud::shapeTri(float x0, float y0, float x1, float y1, float x2, float y2, const float rgba[4]) {
+    float c[4];
+    premul(rgba, c);
+    const float v[3][2] = {{x0, y0}, {x1, y1}, {x2, y2}};
+    for (const auto& p : v) verts_.insert(verts_.end(), {p[0], p[1], -1.f, -1.f, c[0], c[1], c[2], c[3]});
+}
+
+void Hud::shapeText(float x, float y, const std::string& s, int scale, const float rgba[4]) {
+    float c[4];
+    premul(rgba, c);
+    text(x, y, s, scale, c);
 }
 
 void Hud::flush(int vw, int vh) {

@@ -57,6 +57,26 @@ public:
     virtual void drawableSize(int& w, int& h) = 0;
     virtual bool vsyncActive() const = 0;
     virtual const char* name() const = 0;
+
+    // A second display next to the window (the board: the audience view on HDMI while the window is the USB-C
+    // monitor). auxInit: take the other connected display, at the mode closest to w x h. auxBegin: its surface
+    // becomes the one drawn to (false = not now: there is none, or its last picture is not shown yet); auxEnd:
+    // show what was drawn (without waiting for the vblank) and make the window's surface current again.
+    virtual bool auxInit(int w, int h, std::string& err) {
+        (void)w, (void)h;
+        err = "no second display on this platform";
+        return false;
+    }
+    virtual bool auxBegin(int& w, int& h) {
+        (void)w, (void)h;
+        return false;
+    }
+    virtual void auxEnd() {}
+    // swap() in two halves, so that the second display can be drawn while the window's new picture waits for its
+    // vblank (the GPU would sit idle meanwhile): swapStart() hands the picture over, swapFinish() waits until it
+    // is shown.
+    virtual void swapStart() { swap(); }
+    virtual void swapFinish() {}
 };
 
 std::unique_ptr<Platform> createPlatform();

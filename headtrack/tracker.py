@@ -144,6 +144,10 @@ class LiteRTBackend:
                 break
         return best[1]
 
+    def reset(self):
+        """Forget the tracked region: the next frame looks for the face from scratch."""
+        self._roi = None
+
     def __call__(self, bgr: np.ndarray, t_ms: int) -> np.ndarray | None:
         if self._roi is None:
             self._roi = self._bootstrap(bgr)

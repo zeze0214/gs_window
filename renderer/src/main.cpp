@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -189,13 +190,14 @@ bool knownKey(const std::string& k) {
         "mock.trajectory_period_s", "mock.trajectory_overshoot", "mock.bench_cycle_frames", "mock.key_speed_m_s",
         "mock.mouse_m_per_px", "mock.wheel_m_per_step",
         "stats.csv", "stats.jsonl", "stats.udp", "stats.audience_scene",
-        "interact.touch", "interact.touch_bind", "interact.touch_port", "interact.object_id", "interact.pick_margin_m",
+        "interact.touch", "interact.touch_bind", "interact.touch_port", "interact.touch_device", "interact.object_id", "interact.pick_margin_m",
         "interact.highlight", "interact.hold_timeout_s", "interact.offset", "interact.adopt_nearby", "interact.objects",
         "interact.hide_fillers", "interact.filler_min_sigma_m", "interact.filler_depth_m", "interact.fill_copy",
         "interact.fill_copy_labels", "interact.fill_copy_pitch_m",
         "interact.adopt_margin_m", "interact.adopt_below_m",
         "game.enabled", "game.cat_object", "game.spots", "game.countdown_s", "game.seed", "game.move_every_s",
-        "game.flee_after_s", "game.run_speed_m_s", "game.keep_off", "game.ears_ok",
+        "game.flee_after_s", "game.run_speed_m_s", "game.keep_off", "game.ears_ok", "game.overlap_ok", "game.overlap_m", "game.button",
+        "audience.display", "audience.every_n_frames", "audience.mode_px", "audience.render_scale", "audience.top_height", "audience.top_span", "audience.top_center", "audience.redraw_frames", "audience.camera", "audience.orbit_elev_deg", "audience.orbit_swing_deg", "audience.orbit_period_s", "audience.area",
         "stream.port", "stream.bind", "stream.quality", "stream.fps", "stream.scale",
     };
     if (k.rfind("device.", 0) == 0) return true;   // free-form description of the device
@@ -1312,11 +1314,13 @@ int main(int argc, char** argv) {
         double next_move = 0;        // time of the next move by itself
         double exposed_since = -1;   // since when its face is in view (-1 = it is not)
         double retry_after = 0;      // no new search before this (the last one found no place)
+        double calm_until = 0;       // after running to a place that is not fully hidden: no new flight before this
+        int fails = 0;               // searches in a row that found no fully hidden place
         int moves = 0;
     } cat_run;
     const double cat_move_every = prof.num("game.move_every_s", 7.0);
-    const double cat_flee_after = prof.num("game.flee_after_s", 0.3);
-    const double cat_run_speed = std::max(0.02, prof.num("game.run_speed_m_s", 0.3));
+    const double cat_flee_after = prof.num("game.flee_after_s", 0.1);
+    const double cat_run_speed = std::max(0.02, prof.num("game.run_speed_m_s", 0.5));
     int cat_up = 1;   // screen axis of the map's up (for the hops)
     {
         const float* m = scene.map_from_screen;
@@ -1366,11 +1370,18 @@ int main(int argc, char** argv) {
             for (double v : prof.list("game.keep_off")) keep_off.push_back(static_cast<int>(v));
             // Objects too low to cover the whole cat: behind them the tips of its ears may show (4 = scarf).
             std::vector<int> ears_ok;
-            if (!prof.has("game.ears_ok")) ears_ok = {4};
+            if (!prof.has("game.ears_ok")) ears_ok = {};
             for (double v : prof.list("game.ears_ok")) ears_ok.push_back(static_cast<int>(v));
             if (!cat_vis.init(scene, cat_id, drags[static_cast<size_t>(cat_drag)].restBounds(), others, verr, keep_off, ears_ok))
                 fprintf(stderr, "warning: game: no visibility test (%s): the cat hides at game.spots and has to be tapped\n",
                         verr.c_str());
+            {   // Objects the cat may stand a little inside of, at their back (the low scarf: only pressed into its back
+                // is the cat covered up to the ear tips; that part of the scarf is never seen from behind).
+                std::vector<int> overlap_ok;
+                if (!prof.has("game.overlap_ok")) overlap_ok = {4};
+                for (double v : prof.list("game.overlap_ok")) overlap_ok.push_back(static_cast<int>(v));
+                cat_vis.setOverlap(overlap_ok, static_cast<float>(prof.num("game.overlap_m", 0.03)));
+            }
             if (cat_vis.ready()) {   // one search now: it builds the list of places (a scan of the map) before the first round
                 const ObjectDrag& cd = drags[static_cast<size_t>(cat_drag)];
                 auto clamp = [&](float o[3]) {
@@ -1382,6 +1393,50 @@ int main(int argc, char** argv) {
                 std::mt19937 warm_rng(1);
                 CatVisibility::Place warm;
                 cat_vis.findHidingPlace(warm_eye, game_spots, nullptr, clamp, warm_rng, warm);
+                // Debugging a search in the middle of a round from the log of the board:
+                //   GSW_GAME_PROBE="eye x y z;cat dx dy dz;ID dx dy dz;..." (offsets as "object ID moved by" prints them)
+                if (const char* probe = std::getenv("GSW_GAME_PROBE")) {
+                    float eye[3] = {0, 0.1f, 0.6f}, cat[3] = {0, 0, 0};
+                    static float mvv[kMaxObjects][4] = {};
+                    static float away[kMaxObjects] = {};
+                    std::string s = probe;
+                    size_t pos = 0;
+                    while (pos <= s.size()) {
+                        const size_t e = s.find(';', pos);
+                        const std::string item = s.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
+                        char key[16] = {};
+                        float a = 0, b = 0, c = 0;
+                        if (sscanf(item.c_str(), "%15s %f %f %f", key, &a, &b, &c) == 4) {
+                            float* dst = nullptr;
+                            if (!strcmp(key, "eye")) dst = eye;
+                            else if (!strcmp(key, "cat")) dst = cat;
+                            else {
+                                const int id = atoi(key);
+                                if (id > 0 && id < kMaxObjects) {
+                                    dst = mvv[id];
+                                    away[id] = 1.f;
+                                }
+                            }
+                            if (dst) dst[0] = a, dst[1] = b, dst[2] = c;
+                        }
+                        if (e == std::string::npos) break;
+                        pos = e + 1;
+                    }
+                    CatVisibility::Moves pm;
+                    pm.obj_move = mvv;
+                    pm.obj_away = away;
+                    pm.allow_moved = std::getenv("GSW_GAME_PROBE_MOVED") != nullptr;
+                    cat_vis.setCatPlace(cat);
+                    int total = 0;
+                    fprintf(stderr, "probe: cat visible %d of %d, face %d, outline %d%c", cat_vis.auditVisible(eye, pm, 0.531f, 0.299f, total),
+                            total, cat_vis.faceVisible(eye, pm, 0.531f, 0.299f), cat_vis.outlineVisible(eye, pm, 0.531f, 0.299f), 10);
+                    CatVisibility::Place pp;
+                    std::mt19937 prng(2);
+                    const bool ok = cat_vis.findHidingPlace(eye, game_spots, cat, clamp, prng, pp, 0.7f, &pm, 1000.0);
+                    fprintf(stderr, "probe: found %d behind %d at %+.3f %+.3f %+.3f, %d of %d rays, %d of %d covered; %s%c", ok, pp.behind,
+                            pp.offset[0], pp.offset[1], pp.offset[2], pp.hidden_rays, pp.rays, pp.covered, pp.outline, pp.trace.c_str(), 10);
+                    return 0;
+                }
             }
             fprintf(stderr, "game: find the cat (object %d), %zu hide spots, count %.0f s (s in touch_view.py = on / off)\n",
                     cat_id, gc.spots.size(), gc.countdown_s);
@@ -1430,8 +1485,15 @@ int main(int argc, char** argv) {
         }
         return true;
     };
+    // A touch button in the lower right corner switches the game on / off: for a touch monitor plugged straight
+    // into the board, where there is no keyboard (touch_view.py has the key s). game.button: false = no button.
+    const bool game_button = prof.boolean("game.button", true);
+    static const float kBtn[4] = {0.835f, 0.875f, 0.985f, 0.972f};   // u0, v0, u1, v1 of the picture
+    auto onGameButton = [&](const float uv[2]) {
+        return game_button && game.usable() && uv[0] >= kBtn[0] && uv[0] <= kBtn[2] && uv[1] >= kBtn[1] && uv[1] <= kBtn[3];
+    };
     auto handleTouch = [&](const TouchEvent& te, const float eye[3], double now) {
-        if (te.phase == TouchEvent::kGame) {
+        if (te.phase == TouchEvent::kGame || (te.phase == TouchEvent::kDown && onGameButton(te.uv))) {
             if (!game.usable()) return;
             game.setActive(!game.active(), now);
             resetObjects(eye, now);
@@ -1655,7 +1717,8 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    std::unique_ptr<TouchSource> touch;
+    std::unique_ptr<TouchSource> touch, touch_dev;
+    std::string touch_dev_name;
     std::vector<TouchEvent> touch_events;
     if (touch_on) {
         touch = createUdpTouchSource(prof.str("interact.touch_bind", "127.0.0.1"),
@@ -1665,7 +1728,17 @@ int main(int argc, char** argv) {
             return 3;
         }
         fprintf(stderr, "touch input: %s, %s\n", touch->status().c_str(), dragStatus().c_str());
+        // A touchscreen on this machine as well (a touch monitor plugged into the board): interact.touch_device.
+        touch_dev_name = prof.str("interact.touch_device", "");
+        if (!touch_dev_name.empty()) {
+            touch_dev = createEvdevTouchSource(touch_dev_name, err);
+            if (touch_dev) fprintf(stderr, "touch input: %s\n", touch_dev->status().c_str());
+            else fprintf(stderr, "%s: touch input: %s (looking again every 2 s)\n", touch_dev_name == "auto" ? "note" : "warning", err.c_str());
+        }
     }
+    // The touch panel of a USB-C monitor can show up a few seconds after the picture (the renderer is started as
+    // soon as the display is there): look for it again now and then until it is found.
+    double touch_dev_retry = 2.0;
 
     std::unique_ptr<FrameStreamer> streamer;
     std::vector<uint8_t> stream_buf;
@@ -1729,6 +1802,105 @@ int main(int argc, char** argv) {
     }
     const int hud_scale = (rh >= 1000) ? 2 : 1;
 
+    // Audience view on a second display (the board: the window is the USB-C monitor, HDMI shows the desk from
+    // above: the scene, the window, the player's eye and what it can see, the range the eye may move in, the
+    // webcam, the cat, and in the corner the picture the player sees). The renderer draws it itself: one process
+    // holds the display hardware, so nothing else can show a picture on the HDMI.
+    bool aux_on = false;
+    const int aux_every = std::max(1, static_cast<int>(prof.num("audience.every_n_frames", 2)));
+    const float aux_scale = static_cast<float>(std::min(1.0, std::max(0.2, prof.num("audience.render_scale", 1.0))));
+    const long aux_redraw = std::max(1, static_cast<int>(prof.num("audience.redraw_frames", 6)));
+    ColorTarget aux_target, aux_inset;
+    // The camera. Level frame of the desk: lv_x = the screen's x made level, lv_y = level, away from the player
+    // (into the scene), lv_up = up. It looks at cam_target (the desk below the screen's lower edge, moved along
+    // lv_y by audience.top_center) from audience.top_height away, through a window audience.top_span high there.
+    //   audience.camera: orbit = from above at an angle (orbit_elev_deg over the desk), swinging around the map
+    //                    (orbit_swing_deg to either side of the player's side, there and back in orbit_period_s;
+    //                    360 = all the way round); top = straight down, still.
+    // Its frame (rows of cam_rot): x right, y up in the picture, z towards the camera.
+    float cam_rot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, cam_target[3] = {0, 0, 0}, lv_x[3], lv_y[3], lv_up[3];
+    const float cam_dist = static_cast<float>(prof.num("audience.top_height", 2.4)) * inv_scale;
+    const float cam_span = static_cast<float>(prof.num("audience.top_span", 2.0)) * inv_scale;
+    const bool cam_orbit = prof.str("audience.camera", "orbit") != "top";
+    const double kPi = 3.14159265358979;
+    const double orbit_elev = prof.num("audience.orbit_elev_deg", 50.0) * kPi / 180.0;
+    const double orbit_swing = prof.num("audience.orbit_swing_deg", 70.0);
+    const double orbit_period = std::max(5.0, prof.num("audience.orbit_period_s", 40.0));
+    const float aux_area = static_cast<float>(std::min(1.0, std::max(0.3, prof.num("audience.area", 0.8))));
+    {
+        const float* mm = scene.map_from_screen;
+        float up[3] = {mm[8], mm[9], mm[10]};
+        float ul = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+        if (!(ul > 0.5f)) up[0] = 0, up[1] = 1, up[2] = 0, ul = 1;
+        for (float& u : up) u /= ul;
+        float xa[3] = {1.f - up[0] * up[0], -up[0] * up[1], -up[0] * up[2]};
+        const float xl = std::sqrt(xa[0] * xa[0] + xa[1] * xa[1] + xa[2] * xa[2]);
+        for (float& u : xa) u /= xl;
+        const float ya[3] = {up[1] * xa[2] - up[2] * xa[1], up[2] * xa[0] - up[0] * xa[2], up[0] * xa[1] - up[1] * xa[0]};
+        const float center = static_cast<float>(prof.num("audience.top_center", 0.0)) * inv_scale;
+        const float edge[3] = {0.f, -0.5f * screen_h_m, 0.f};
+        for (int k = 0; k < 3; ++k) {
+            lv_x[k] = xa[k], lv_y[k] = ya[k], lv_up[k] = up[k];
+            cam_target[k] = edge[k] + ya[k] * center;
+        }
+    }
+    // Where the camera is at time t [s]: fills cam_rot.
+    auto aimCamera = [&](double t) {
+        float zc[3], xc[3];
+        if (!cam_orbit) {
+            for (int k = 0; k < 3; ++k) zc[k] = lv_up[k], xc[k] = lv_x[k];
+        } else {
+            const double ph = 2.0 * kPi * t / orbit_period;
+            const double th = orbit_swing >= 360.0 ? ph : orbit_swing * kPi / 180.0 * std::sin(ph);
+            const float ce = static_cast<float>(std::cos(orbit_elev)), se = static_cast<float>(std::sin(orbit_elev));
+            const float ct = static_cast<float>(std::cos(th)), st = static_cast<float>(std::sin(th));
+            for (int k = 0; k < 3; ++k) zc[k] = ce * (-ct * lv_y[k] + st * lv_x[k]) + se * lv_up[k];
+            xc[0] = lv_up[1] * zc[2] - lv_up[2] * zc[1];   // up x z: level, to the right
+            xc[1] = lv_up[2] * zc[0] - lv_up[0] * zc[2];
+            xc[2] = lv_up[0] * zc[1] - lv_up[1] * zc[0];
+            const float l = std::sqrt(xc[0] * xc[0] + xc[1] * xc[1] + xc[2] * xc[2]);
+            for (float& v : xc) v /= l;
+        }
+        const float yc[3] = {zc[1] * xc[2] - zc[2] * xc[1], zc[2] * xc[0] - zc[0] * xc[2], zc[0] * xc[1] - zc[1] * xc[0]};
+        for (int k = 0; k < 3; ++k) cam_rot[k] = xc[k], cam_rot[3 + k] = yc[k], cam_rot[6 + k] = zc[k];
+    };
+    aimCamera(0.0);
+    // The camera's draw order (back to front along its view) is sorted again on another thread whenever it has
+    // turned by 2 degrees since the last one.
+    float sorted_dir[3] = {0, 0, 0}, sort_job_dir[3] = {0, 0, 0};
+    float drawn_rot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};   // camera of the scene picture on the screen (the marks use it)
+    std::future<std::vector<uint32_t>> sort_job;
+    {
+        const std::string where = prof.str("audience.display", "auto");
+        if (!hidden && where != "off") {
+            std::vector<double> m;
+            int mw = 1920, mh = 1080;   // (a projector shows every missing pixel)
+            if (listN("audience.mode_px", 2, m)) {
+                mw = static_cast<int>(m[0]);
+                mh = static_cast<int>(m[1]);
+            }
+            std::string aerr;
+            aux_on = platform->auxInit(mw, mh, aerr);
+            if (aux_on && !renderer.setAltOrder(&cam_rot[6], aerr)) {
+                fprintf(stderr, "warning: audience view: %s\n", aerr.c_str());
+                aux_on = false;
+            }
+            for (int k = 0; k < 3; ++k) sorted_dir[k] = cam_rot[6 + k];
+            if (aux_on) {
+                const int iw = std::min(draw_w, 960), ih = std::max(16, iw * draw_h / std::max(1, draw_w));
+                if (!aux_inset.create(iw, ih, GL_RGBA8, aerr)) fprintf(stderr, "warning: audience view: no inset (%s)\n", aerr.c_str());
+                fprintf(stderr, "audience view on the second display: camera %.2f m away, %s, %.2f m shown, every %d frame(s)\n",
+                        cam_dist / inv_scale,
+                        cam_orbit ? fmt("%.0f deg over the desk, swinging %.0f deg in %.0f s", orbit_elev * 180.0 / kPi, orbit_swing,
+                                        orbit_period).c_str()
+                                  : "straight down",
+                        cam_span / inv_scale, aux_every);
+            } else if (where != "auto" || aerr != "no second display connected") {
+                fprintf(stderr, "note: audience view on a second display: %s\n", aerr.c_str());
+            }
+        }
+    }
+
     const long max_frames = bench ? opt.bench : opt.frames;
     if (configBad()) return 2;
     fprintf(stderr, "%s: %dx%d render, %dx%d drawable, %s, vsync %s, sort %s, extent %.3f sigma, eye source %s [%s]\n",
@@ -1791,6 +1963,13 @@ int main(int argc, char** argv) {
         if (touch) {   // touches are turned into rays from the eye this frame is drawn with
             touch_events.clear();
             touch->poll(touch_events);
+            if (!touch_dev && !touch_dev_name.empty() && t0 - t_start >= touch_dev_retry) {
+                touch_dev_retry = t0 - t_start + 2.0;
+                std::string terr;
+                touch_dev = createEvdevTouchSource(touch_dev_name, terr);
+                if (touch_dev) fprintf(stderr, "touch input: %s (found now)\n", touch_dev->status().c_str());
+            }
+            if (touch_dev) touch_dev->poll(touch_events);
             for (const TouchEvent& te : touch_events) handleTouch(te, es.eye, t0 - t_start);
             for (ObjectDrag& d : drags) d.update(t0 - t_start);
             if (active_drag >= 0 && !drags[active_drag].held()) active_drag = -1;   // released by the hold timeout
@@ -1801,6 +1980,18 @@ int main(int argc, char** argv) {
                 ObjectDrag probe = drags[static_cast<size_t>(cat_drag)];
                 probe.setOffset(o);
                 for (int i = 0; i < 3; ++i) o[i] = probe.offset()[i];
+            };
+            // Check of a place the cat has just been put at, against all of its solid Gaussians (not only the points
+            // the search looks at): how many the eye sees. 0 = fully hidden. For the log.
+            auto auditCat = [&](const char* what, const float eye[3], const CatVisibility::Moves* mvp) {
+                CatVisibility::Moves none;
+                cat_vis.setCatPlace(game.catOffset());
+                face_ready = true;
+                int total = 0;
+                const double ta = nowSeconds();
+                const int vis = cat_vis.auditVisible(eye, mvp ? *mvp : none, screen_w_m, screen_h_m, total);
+                fprintf(stderr, "game: check (%s): %d of %d of the cat's Gaussians visible from eye %+.2f %+.2f %+.2f%s (%.0f ms)%c", what,
+                        vis, total, eye[0], eye[1], eye[2], vis ? "  <-- shows" : "", (nowSeconds() - ta) * 1000.0, 10);
             };
             auto nextMoveIn = [&]() {   // game.move_every_s, 30 % more or less
                 return cat_move_every * std::uniform_real_distribution<double>(0.7, 1.3)(game.rng());
@@ -1818,6 +2009,12 @@ int main(int argc, char** argv) {
                                 pl.ears_show ? "the ear tips may show" : (pl.leanable ? "a lean shows it" : "an object has to be moved"),
                                 pl.tried, pl.ms);
                         fprintf(stderr, "game: looked behind %s%c", pl.trace.c_str(), 10);
+                        {   // on a tilted screen a place on the desk must stay on the desk: height change in the map frame
+                            const float* mm = scene.map_from_screen;
+                            const float dz = mm[8] * pl.offset[0] + mm[9] * pl.offset[1] + mm[10] * pl.offset[2];
+                            if (std::fabs(dz) > 0.002f) fprintf(stderr, "game: note: the cat stands %+.1f mm above where it was captured%c", dz * 1000.f, 10);
+                        }
+                        auditCat("hidden", es.eye, nullptr);
                     }
                 }
                 cat_run = CatRun();
@@ -1836,7 +2033,13 @@ int main(int argc, char** argv) {
                         cat_run.moving = false;
                         cat_run.next_move = gnow + nextMoveIn();
                         cat_run.exposed_since = -1;
-                        face_ready = false;
+                        game.place(pos);
+                        {
+                            CatVisibility::Moves amv;
+                            amv.obj_move = rp.obj_move;
+                            amv.obj_away = rp.obj_away;
+                            auditCat("arrived", es.eye, &amv);   // (also sets the place for the seen test)
+                        }
                     } else {
                         const float e = static_cast<float>(u * u * (3.0 - 2.0 * u));
                         float dist2 = 0;
@@ -1849,7 +2052,7 @@ int main(int argc, char** argv) {
                     }
                     game.place(pos);
                 } else {
-                    if (frame % 3 == 0) {   // is its face in view now? (objects where they have been dragged to)
+                    if (frame % 2 == 0) {   // does any of it show now? (objects where they have been dragged to)
                         if (!face_ready) {
                             cat_vis.setCatPlace(game.catOffset());
                             face_ready = true;
@@ -1857,21 +2060,53 @@ int main(int argc, char** argv) {
                         CatVisibility::Moves mv;
                         mv.obj_move = rp.obj_move;
                         mv.obj_away = rp.obj_away;
-                        const bool seen = cat_vis.faceVisible(es.eye, mv, screen_w_m, screen_h_m) >= 4;
+                        // Seen = a bit of its face (2 of 6 points) or of its outline (2 points: ear tips, a side,
+                        // a paw): it notices at once, not only when the whole face is in view.
+                        // ... or an object has been pushed into it: it runs as well.
+                        const bool seen = cat_vis.faceVisible(es.eye, mv, screen_w_m, screen_h_m) >= 2 ||
+                                          cat_vis.outlineVisible(es.eye, mv, screen_w_m, screen_h_m) >= 2 ||
+                                          cat_vis.pushedByObject(mv);
                         if (!seen) cat_run.exposed_since = -1;
                         else if (cat_run.exposed_since < 0) cat_run.exposed_since = gnow;
                     }
-                    const bool flee = cat_flee_after > 0 && cat_run.exposed_since >= 0 && gnow - cat_run.exposed_since >= cat_flee_after;
+                    const bool flee = cat_flee_after > 0 && cat_run.exposed_since >= 0 && gnow - cat_run.exposed_since >= cat_flee_after &&
+                                      gnow >= cat_run.calm_until;
                     const bool wander = cat_move_every > 0 && gnow >= cat_run.next_move;
                     if ((flee || wander) && gnow >= cat_run.retry_after) {
                         CatVisibility::Moves mv;
                         mv.obj_move = rp.obj_move;
                         mv.obj_away = rp.obj_away;
+                        for (const ObjectDrag& d : drags)
+                            if (d.held()) mv.held_id = d.objectId();
                         CatVisibility::Place pl;
                         const float cur[3] = {game.catOffset()[0], game.catOffset()[1], game.catOffset()[2]};
                         // A short search (it runs in the middle of the round): only a place that is fully hidden counts.
-                        if (cat_vis.findHidingPlace(es.eye, game_spots, cur, catClamp, game.rng(), pl, 0.7f, &mv, 40.0) &&
-                            pl.hidden_rays >= pl.rays) {
+                        // (90 ms: enough to look behind the objects still in place.)
+                        // Seen, and no fully hidden place (the eye is high, the objects are low): it
+                        // runs anyway, to the best covered place behind an object still in place, and then stays
+                        // there for a moment (no running back and forth).
+                        // Every second try also behind the objects that have been moved (not the one being dragged):
+                        // the ones still in place may be too low to hide it from this eye.
+                        mv.allow_moved = cat_run.fails % 2 == 1;
+                        const bool found = cat_vis.findHidingPlace(es.eye, game_spots, cur, catClamp, game.rng(), pl, 0.7f, &mv, 90.0);
+                        const bool full = found && pl.hidden_rays >= pl.rays;
+                        // (only a place where the eye sees less than half of its outline: not beside the object)
+                        const bool best_effort = !full && found && flee && pl.behind > 0 &&
+                                                 2 * pl.covered >= pl.outline;
+                        if (!full && !best_effort) {
+                            ++cat_run.fails;
+                            fprintf(stderr, "game: cat %s, no hidden place found (%s; %d places tried, %.0f ms; best: %d of %d outline points covered, %d of %d rays, behind %d at %+.3f %+.3f %+.3f; cat at %+.3f %+.3f %+.3f; eye %+.2f %+.2f %+.2f)%c",
+                                    flee ? "was seen" : "wants to move on", pl.trace.c_str(), pl.tried, pl.ms, pl.covered, pl.outline,
+                                    pl.hidden_rays, pl.rays, pl.behind, pl.offset[0], pl.offset[1], pl.offset[2], cur[0], cur[1], cur[2],
+                                    es.eye[0], es.eye[1], es.eye[2], 10);
+                            for (const ObjectDrag& d : drags)
+                                if (std::fabs(d.offset()[0]) + std::fabs(d.offset()[1]) + std::fabs(d.offset()[2]) > 0.002f)
+                                    fprintf(stderr, "game:   object %d moved by %+.3f %+.3f %+.3f%s%c", d.objectId(), d.offset()[0],
+                                            d.offset()[1], d.offset()[2], d.held() ? " (held)" : "", 10);
+                        }
+                        if (full || best_effort) {
+                            cat_run.fails = 0;
+                            cat_run.calm_until = best_effort ? gnow + 2.0 : 0.0;
                             float dist2 = 0;
                             for (int i = 0; i < 3; ++i) {
                                 cat_run.from[i] = cur[i];
@@ -1879,15 +2114,17 @@ int main(int argc, char** argv) {
                                 dist2 += (pl.offset[i] - cur[i]) * (pl.offset[i] - cur[i]);
                             }
                             cat_run.t0 = gnow;
-                            cat_run.dur = std::max(0.35, std::sqrt(dist2) / cat_run_speed);
+                            cat_run.dur = std::max(0.25, std::sqrt(dist2) / cat_run_speed);
                             cat_run.moving = true;
                             ++cat_run.moves;
-                            fprintf(stderr, "game: cat %s, runs %.0f cm in %.1f s to %s%d (%d places tried, %.0f ms)\n",
+                            fprintf(stderr, "game: cat %s, runs %.0f cm in %.1f s to %s%d%s (%d places tried, %.0f ms)\n",
                                     flee ? "was seen" : "moves on", std::sqrt(dist2) * 100.0, cat_run.dur,
-                                    pl.behind ? "behind object " : "fixed spot ", pl.behind, pl.tried, pl.ms);
+                                    pl.behind ? "behind object " : "fixed spot ", pl.behind,
+                                    best_effort ? " (best place there is, not fully hidden)" : "", pl.tried, pl.ms);
+                            if (best_effort) fprintf(stderr, "game: (there %d of %d outline points are covered from the eye)%c", pl.covered, pl.outline, 10);
                             fprintf(stderr, "game: looked behind %s%c", pl.trace.c_str(), 10);
                         } else {   // nowhere to go right now (everything dragged away?): try again in a moment
-                            cat_run.retry_after = gnow + 1.0;
+                            cat_run.retry_after = gnow + (flee ? 0.6 : 1.0);   // seen: try again soon (each try is a hitch of up to 90 ms)
                         }
                     }
                 }
@@ -1915,6 +2152,7 @@ int main(int argc, char** argv) {
                                 es.limited ? "  LIMIT (eye_volume_max soft stop)" : "",
                                 safety.clampActive() ? "" : "  !! EYE LIMIT OFF (no eye_volume_max) !!"));
             if (touch) lines.push_back("touch " + touch->status() + "  " + dragStatus());
+            if (touch_dev) lines.push_back(touch_dev->status());
             if (game.active()) lines.push_back(game.status(t0 - t_start));
             if (streamer) lines.push_back("stream " + streamer->status());
             if (!hidden && (rw != draw_w || rh != draw_h)) lines.push_back(fmt("render %dx%d scaled to display %dx%d", rw, rh, draw_w, draw_h));
@@ -1953,6 +2191,9 @@ int main(int argc, char** argv) {
             hud.drawOverlay(big, big_top, top, digit, game.curtain(t0 - t_start), rw, rh, std::max(1, rh / 540),
                             mark_alpha > 0.f ? mark : nullptr, mark_alpha);
         }
+        if (touch && game_button && game.usable() && hud_ok)   // always there, also while the game is off
+            hud.drawButton(game.active() ? "EXIT GAME" : "PLAY GAME", kBtn[0], kBtn[1], kBtn[2], kBtn[3], game.active(), rw, rh,
+                           std::max(1, rh / 540));
         if (need_target && !hidden) {   // present the offscreen target (scaled if the sizes differ)
             glBindFramebuffer(GL_READ_FRAMEBUFFER, target.fbo);
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -1978,8 +2219,280 @@ int main(int argc, char** argv) {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             if (glGetError() == GL_NO_ERROR) streamer->submit(stream_buf, stream_w, stream_h, true, nowSeconds() - t0);
         }
+        // Audience view (second display): the desk from above, with what the player does.
+        auto drawAudience = [&](int aw_full, int ah_full) {
+            aimCamera(t0 - t_start);
+            // Only the middle audience.area of the display is used (a projector's picture is not sharp to its edges)
+            const int aw = std::max(16, static_cast<int>(aw_full * aux_area)), ah = std::max(16, static_cast<int>(ah_full * aux_area));
+            const int ox = (aw_full - aw) / 2, oy = (ah_full - ah) / 2;   // (GL: from the lower left)
+            // The scene is drawn at audience.render_scale into a texture, and only when something in it has changed
+            // (an object, the cat, the camera), at most every audience.redraw_frames frames: it costs as much GPU
+            // time as the window's own picture. The marks on top (eye, lines of sight) are new every time.
+            const int sw = std::max(16, static_cast<int>(aw * aux_scale)), sh = std::max(16, static_cast<int>(ah * aux_scale));
+            bool fresh = false;
+            if (aux_target.width != sw || aux_target.height != sh) {
+                std::string terr;
+                aux_target.destroy();
+                if (!aux_target.create(sw, sh, GL_RGBA8, terr)) {
+                    fprintf(stderr, "warning: audience view: %s%c", terr.c_str(), 10);
+                    aux_on = false;
+                    return;
+                }
+                fresh = true;
+            }
+            const float span_w = cam_span * static_cast<float>(aw) / static_cast<float>(ah);
+            static float last_move[kMaxObjects][4], last_away[kMaxObjects];
+            static long last_frame = -1000000;
+            const bool moved = cam_orbit || std::memcmp(last_move, rp.obj_move, sizeof last_move) != 0 ||
+                               std::memcmp(last_away, rp.obj_away, sizeof last_away) != 0;
+            // A new draw order for the camera: take one that is ready; start the next once it has turned 2 degrees.
+            if (sort_job.valid() && sort_job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                std::string serr;
+                if (renderer.uploadAltOrder(sort_job.get(), serr))
+                    for (int k = 0; k < 3; ++k) sorted_dir[k] = sort_job_dir[k];
+            }
+            if (cam_orbit && !sort_job.valid() &&
+                cam_rot[6] * sorted_dir[0] + cam_rot[7] * sorted_dir[1] + cam_rot[8] * sorted_dir[2] < 0.99939f) {
+                for (int k = 0; k < 3; ++k) sort_job_dir[k] = cam_rot[6 + k];
+                const float dir[3] = {cam_rot[6], cam_rot[7], cam_rot[8]};
+                const SplatRenderer* sr = &renderer;
+                sort_job = std::async(std::launch::async, [sr, dir]() { return sr->altOrder(dir); });
+            }
+            if (fresh || (moved && frame - last_frame >= aux_redraw)) {
+                std::memcpy(last_move, rp.obj_move, sizeof last_move);
+                std::memcpy(last_away, rp.obj_away, sizeof last_away);
+                last_frame = frame;
+                RenderParams ap = rp;   // the objects where they are now
+                ap.width = sw;
+                ap.height = sh;
+                ap.eye[0] = 0.f, ap.eye[1] = 0.f, ap.eye[2] = cam_dist;
+                ap.screen_w_m = span_w;
+                ap.screen_h_m = cam_span;
+                ap.view = true;
+                ap.alt_order = true;
+                for (int k = 0; k < 9; ++k) ap.view_rot[k] = drawn_rot[k] = cam_rot[k];
+                for (int k = 0; k < 3; ++k) ap.view_origin[k] = cam_target[k];
+                glBindFramebuffer(GL_FRAMEBUFFER, aux_target.fbo);
+                glViewport(0, 0, sw, sh);
+                glClearColor(0.05f, 0.055f, 0.07f, 1.f);
+                glClear(GL_COLOR_BUFFER_BIT);
+                renderer.draw(ap);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, aw_full, ah_full);
+            glClearColor(0.f, 0.f, 0.f, 1.f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, aux_target.fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            glBlitFramebuffer(0, 0, sw, sh, ox, oy, ox + aw, oy + ah, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            const float unit = std::max(1.f, ah / 600.f);
+            const float hx = static_cast<float>(ox), hy = static_cast<float>(ah_full - oy - ah);   // top left of the area (y down)
+            // the player's picture in the lower right corner
+            const float iw = aux_inset.fbo ? 0.3f * aw : 0.f, ih = aux_inset.fbo ? iw * aux_inset.height / aux_inset.width : 0.f;
+            const float im = 16.f * unit;
+            if (aux_inset.fbo) {
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, aux_inset.fbo);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+                glBlitFramebuffer(0, 0, aux_inset.width, aux_inset.height, static_cast<GLint>(ox + aw - im - iw), static_cast<GLint>(oy + im),
+                                  static_cast<GLint>(ox + aw - im), static_cast<GLint>(oy + im + ih), GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            }
+            if (!hud_ok) return;
+            const float ppm = static_cast<float>(aw) / span_w;
+            auto proj = [&](const float p[3], float& px, float& py) {   // screen frame -> pixel (y down)
+                float q[3];
+                for (int r = 0; r < 3; ++r)
+                    q[r] = drawn_rot[3 * r] * (p[0] - cam_target[0]) + drawn_rot[3 * r + 1] * (p[1] - cam_target[1]) +
+                           drawn_rot[3 * r + 2] * (p[2] - cam_target[2]);
+                if (!(q[2] < cam_dist - 1e-3f)) return false;
+                const float f = cam_dist / (cam_dist - q[2]);
+                px = hx + 0.5f * aw + q[0] * f * ppm;
+                py = hy + 0.5f * ah - q[1] * f * ppm;
+                return true;
+            };
+            static const float white[4] = {1.f, 1.f, 1.f, 0.95f}, orange[4] = {1.f, 0.62f, 0.2f, 1.f},
+                               yellow_w[4] = {1.f, 0.85f, 0.45f, 1.f}, blue[4] = {0.35f, 0.75f, 1.f, 0.95f},
+                               blue_fill[4] = {0.35f, 0.75f, 1.f, 0.10f}, grey[4] = {0.62f, 0.66f, 0.72f, 0.8f},
+                               magenta[4] = {1.f, 0.4f, 0.9f, 1.f}, cat_hid[4] = {1.f, 0.85f, 0.2f, 1.f},
+                               red[4] = {1.f, 0.3f, 0.25f, 1.f}, green[4] = {0.35f, 1.f, 0.4f, 1.f},
+                               panel[4] = {0.03f, 0.035f, 0.05f, 0.85f};
+            auto line3 = [&](const float a[3], const float b[3], float w, const float c[4]) {
+                float x0, y0, x1, y1;
+                if (proj(a, x0, y0) && proj(b, x1, y1)) hud.shapeLine(x0, y0, x1, y1, w, c);
+            };
+            hud.shapesBegin();
+            // the range the eye may move in (eye_volume_max), grey
+            if (scene.eye_volume_max.valid) {
+                const Box3& v = scene.eye_volume_max;
+                for (int a = 0; a < 8; ++a)
+                    for (int bit = 0; bit < 3; ++bit) {
+                        const int b = a | (1 << bit);
+                        if (b == a) continue;
+                        const float pa[3] = {(a & 1) ? v.hi[0] : v.lo[0], (a & 2) ? v.hi[1] : v.lo[1], (a & 4) ? v.hi[2] : v.lo[2]};
+                        const float pb[3] = {(b & 1) ? v.hi[0] : v.lo[0], (b & 2) ? v.hi[1] : v.lo[1], (b & 4) ? v.hi[2] : v.lo[2]};
+                        line3(pa, pb, 1.5f * unit, grey);
+                    }
+            }
+            const float hw = 0.5f * screen_w_m, hh = 0.5f * screen_h_m;
+            const float corner[4][3] = {{-hw, -hh, 0}, {hw, -hh, 0}, {hw, hh, 0}, {-hw, hh, 0}};
+            // what the player sees: from the eye through the window's corners into the scene, blue
+            const bool eye_ok = es.tracking || src_name == "mock";
+            if (eye_ok && es.eye[2] > 0.02f) {
+                const float zf = -0.55f * inv_scale;   // how far into the scene the lines are drawn (the back of the map)
+                const float s = (es.eye[2] - zf) / es.eye[2];
+                float far[4][3];
+                for (int k = 0; k < 4; ++k)
+                    for (int i = 0; i < 3; ++i) far[k][i] = es.eye[i] + (corner[k][i] - es.eye[i]) * s;
+                float ex, ey, fx[4], fy[4];
+                bool ok = proj(es.eye, ex, ey);
+                for (int k = 0; k < 4; ++k) ok = proj(far[k], fx[k], fy[k]) && ok;
+                if (ok) {
+                    for (int k = 0; k < 4; ++k) hud.shapeTri(ex, ey, fx[k], fy[k], fx[(k + 1) % 4], fy[(k + 1) % 4], blue_fill);
+                    for (int k = 0; k < 4; ++k) hud.shapeLine(ex, ey, fx[k], fy[k], 2.f * unit, blue);
+                    for (int k = 0; k < 4; ++k) hud.shapeLine(fx[k], fy[k], fx[(k + 1) % 4], fy[(k + 1) % 4], 1.5f * unit, blue);
+                }
+            }
+            // the window (the touch monitor), yellow
+            for (int k = 0; k < 4; ++k) line3(corner[k], corner[(k + 1) % 4], 3.f * unit, yellow_w);
+            // the webcam on the monitor's top edge and where it looks (along the screen's normal), magenta
+            {
+                const float cam[3] = {0.f, hh + 0.015f * inv_scale, 0.f};
+                const float L = 0.12f * inv_scale, tx = 0.4537f, ty = 0.2552f;   // C270: 55 degrees diagonal, 16:9
+                float c4[4][3];
+                for (int k = 0; k < 4; ++k) {
+                    const float sx = (k == 1 || k == 2) ? tx : -tx, sy = (k >= 2) ? ty : -ty;
+                    c4[k][0] = cam[0] + L * sx, c4[k][1] = cam[1] + L * sy, c4[k][2] = cam[2] + L;
+                }
+                for (int k = 0; k < 4; ++k) {
+                    line3(cam, c4[k], 1.5f * unit, magenta);
+                    line3(c4[k], c4[(k + 1) % 4], 1.5f * unit, magenta);
+                }
+                float px, py;
+                if (proj(cam, px, py)) {
+                    hud.shapeRect(px - 5.f * unit, py - 5.f * unit, px + 5.f * unit, py + 5.f * unit, magenta);
+                    hud.shapeText(px + 8.f * unit, py - 22.f * unit, "WEBCAM", static_cast<int>(unit), magenta);
+                }
+            }
+            // the player's eye, orange, with its line to the window
+            if (eye_ok) {
+                float ex, ey;
+                const float foot[3] = {es.eye[0], es.eye[1], 0.f};
+                line3(es.eye, foot, 1.5f * unit, orange);
+                if (proj(es.eye, ex, ey)) {
+                    const float r = 9.f * unit;
+                    hud.shapeTri(ex, ey - r, ex + r, ey, ex, ey + r, orange);
+                    hud.shapeTri(ex, ey - r, ex, ey + r, ex - r, ey, orange);
+                    hud.shapeText(ex + r + 4.f * unit, ey - 8.f * unit, "PLAYER", static_cast<int>(unit), orange);
+                }
+            }
+            // the cat: a frame around it, yellow = hidden, red = in view, green = found
+            if (game.active() && game.placed() && cat_drag >= 0) {
+                const ObjectDrag& cd = drags[static_cast<size_t>(cat_drag)];
+                const Box3& b = cd.restBounds();
+                float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+                bool any = false;
+                for (int c = 0; c < 8; ++c) {
+                    const float p[3] = {((c & 1) ? b.hi[0] : b.lo[0]) + cd.offset()[0], ((c & 2) ? b.hi[1] : b.lo[1]) + cd.offset()[1],
+                                        ((c & 4) ? b.hi[2] : b.lo[2]) + cd.offset()[2]};
+                    float px, py;
+                    if (!proj(p, px, py)) continue;
+                    any = true;
+                    x0 = std::min(x0, px), y0 = std::min(y0, py), x1 = std::max(x1, px), y1 = std::max(y1, py);
+                }
+                if (any) {
+                    const float g = 6.f * unit, t = 2.5f * unit;
+                    x0 -= g, y0 -= g, x1 += g, y1 += g;
+                    const bool found = game.state() == HideSeekGame::kFound;
+                    const bool seen = cat_run.exposed_since >= 0;
+                    const float* col = found ? green : (seen ? red : cat_hid);
+                    hud.shapeLine(x0, y0, x1, y0, t, col);
+                    hud.shapeLine(x1, y0, x1, y1, t, col);
+                    hud.shapeLine(x1, y1, x0, y1, t, col);
+                    hud.shapeLine(x0, y1, x0, y0, t, col);
+                    hud.shapeText(x0, y0 - 20.f * unit, found ? "CAT - FOUND" : (seen ? "CAT - SEEN" : "CAT"), static_cast<int>(unit), col);
+                }
+            }
+            // legend and the state of the game, top left
+            {
+                const int ts = std::max(1, static_cast<int>(unit + 0.5f));
+                const float lh = 22.f * unit, x = hx + 16.f * unit;
+                float y = hy + 12.f * unit;
+                std::string status = "AUDIENCE VIEW";
+                if (game.active()) {
+                    const double gt = t0 - t_start;
+                    switch (game.state()) {
+                        case HideSeekGame::kReady: status += " - CATCH THE CAT: waiting for the player"; break;
+                        case HideSeekGame::kCountdown: status += " - the cat is hiding..."; break;
+                        case HideSeekGame::kSeek: status += fmt(" - CATCH THE CAT  %.1f s", game.elapsed(gt)); break;
+                        case HideSeekGame::kFound: status += fmt(" - SUCCESS!  %.2f s", game.lastTime()); break;
+                        default: break;
+                    }
+                }
+                struct Item {
+                    const float* c;
+                    const char* s;
+                } items[] = {{orange, "PLAYER EYE"}, {yellow_w, "WINDOW (MONITOR)"}, {blue, "VISIBLE RANGE"},
+                             {grey, "EYE RANGE"}, {magenta, "WEBCAM"}, {cat_hid, "CAT"}};
+                float lw = 0;
+                for (const Item& it : items) lw += (std::strlen(it.s) * 8.f * ts + 36.f * unit);
+                const float pw = std::max(lw, static_cast<float>(status.size()) * 16.f * ts) + 2.f * x;
+                hud.shapeRect(hx, hy, hx + pw, y + 2.f * lh + 16.f * unit, panel);
+                hud.shapeText(x, y, status, 2 * ts, white);
+                y += 2.f * lh - 4.f * unit;
+                float cx = x;
+                for (const Item& it : items) {
+                    hud.shapeRect(cx, y + 6.f * unit, cx + 18.f * unit, y + 10.f * unit, it.c);
+                    hud.shapeText(cx + 24.f * unit, y, it.s, ts, white);
+                    cx += std::strlen(it.s) * 8.f * ts + 36.f * unit;
+                }
+            }
+            // frame and title of the player's picture
+            if (aux_inset.fbo) {
+                const float x0 = hx + aw - im - iw, x1 = hx + aw - im, y1 = hy + ah - im, y0 = y1 - ih;   // (y down)
+                hud.shapeLine(x0, y0, x1, y0, 2.f * unit, white);
+                hud.shapeLine(x1, y0, x1, y1, 2.f * unit, white);
+                hud.shapeLine(x1, y1, x0, y1, 2.f * unit, white);
+                hud.shapeLine(x0, y1, x0, y0, 2.f * unit, white);
+                hud.shapeRect(x0, y0 - 26.f * unit, x0 + 150.f * unit, y0, panel);
+                hud.shapeText(x0 + 8.f * unit, y0 - 21.f * unit, "PLAYER'S VIEW", static_cast<int>(unit), white);
+            }
+            // the edge of the area used
+            hud.shapeLine(hx, hy, hx + aw, hy, 1.f, grey);
+            hud.shapeLine(hx + aw, hy, hx + aw, hy + ah, 1.f, grey);
+            hud.shapeLine(hx + aw, hy + ah, hx, hy + ah, 1.f, grey);
+            hud.shapeLine(hx, hy + ah, hx, hy, 1.f, grey);
+            hud.shapesDraw(aw_full, ah_full);
+            // Debugging without a look at the HDMI screen: GSW_AUX_PNG=file writes one picture of it (once, after
+            // 10 s; and again whenever the file has been deleted)
+            static const char* aux_png = std::getenv("GSW_AUX_PNG");
+            static double aux_png_t = -1;
+            if (aux_png && t0 - t_start > 10.0 && t0 - aux_png_t > 5.0 && access(aux_png, F_OK) != 0) {
+                std::vector<uint8_t> px;
+                if (readFramebufferRgba8(0, aw_full, ah_full, false, px) && writePng(aux_png, px.data(), aw_full, ah_full, 4, false))
+                    fprintf(stderr, "audience view: picture written to %s\n", aux_png);
+                aux_png_t = t0;
+            }
+        };
         if (hidden) glFinish();   // no swap on a hidden window: wait for the GPU so the timing is meaningful
-        else platform->swap();
+        else {
+            const bool aux_now = aux_on && frame % aux_every == 0;
+            if (aux_now && aux_inset.fbo) {   // the player's picture, small, for the corner of the audience view
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, aux_inset.fbo);
+                glBlitFramebuffer(0, 0, draw_w, draw_h, 0, 0, aux_inset.width, aux_inset.height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            }
+            // The window's picture goes to its display; while it waits for the vblank, the GPU draws the audience
+            // view (drawn after the wait it would push the next window frame past its vblank).
+            platform->swapStart();
+            int aw = 0, ah = 0;
+            if (aux_now && platform->auxBegin(aw, ah)) {
+                drawAudience(aw, ah);
+                platform->auxEnd();
+            }
+            platform->swapFinish();
+        }
         if (stream_period > 0) {   // no vsync without a display: pace the loop to stream.fps
             const double wait = t0 + stream_period - nowSeconds();
             if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));

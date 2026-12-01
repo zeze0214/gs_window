@@ -1,10 +1,15 @@
 #include "eye_input.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <linux/input.h>
 #include <netinet/in.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+#include <chrono>
 
 #include <cctype>
 #include <cerrno>
@@ -579,6 +584,115 @@ private:
     uint64_t received_ = 0, bad_ = 0;
 };
 
+class EvdevTouchSource final : public TouchSource {
+public:
+    ~EvdevTouchSource() override {
+        if (fd_ >= 0) close(fd_);
+    }
+    // Opens the device and reads the range of its position axes. multi = it reports ABS_MT_POSITION_X / Y.
+    bool open(const std::string& path, std::string& err) {
+        fd_ = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        if (fd_ < 0) {
+            err = path + ": " + std::strerror(errno) + (errno == EACCES ? " (add the user to the group \"input\")" : "");
+            return false;
+        }
+        input_absinfo ax{}, ay{};
+        multi_ = ioctl(fd_, EVIOCGABS(ABS_MT_POSITION_X), &ax) == 0 && ioctl(fd_, EVIOCGABS(ABS_MT_POSITION_Y), &ay) == 0 &&
+                 ax.maximum > ax.minimum && ay.maximum > ay.minimum;
+        if (!multi_ && !(ioctl(fd_, EVIOCGABS(ABS_X), &ax) == 0 && ioctl(fd_, EVIOCGABS(ABS_Y), &ay) == 0 &&
+                         ax.maximum > ax.minimum && ay.maximum > ay.minimum)) {
+            err = path + " reports no touch position";
+            close(fd_);
+            fd_ = -1;
+            return false;
+        }
+        x0_ = ax.minimum;
+        x1_ = ax.maximum;
+        y0_ = ay.minimum;
+        y1_ = ay.maximum;
+        char name[128] = "?";
+        ioctl(fd_, EVIOCGNAME(sizeof(name) - 1), name);
+        label_ = "touchscreen " + path + " (" + name + ", " + std::to_string(x1_ - x0_ + 1) + " x " + std::to_string(y1_ - y0_ + 1) + ")";
+        return true;
+    }
+    static bool isTouchscreen(const std::string& path) {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        if (fd < 0) return false;
+        unsigned long absbits[(ABS_MAX + 8 * sizeof(long)) / (8 * sizeof(long))] = {};
+        unsigned long props[(INPUT_PROP_MAX + 8 * sizeof(long)) / (8 * sizeof(long))] = {};
+        auto bit = [](const unsigned long* a, int b) { return (a[b / (8 * sizeof(long))] >> (b % (8 * sizeof(long)))) & 1UL; };
+        const bool ok = ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(absbits)), absbits) >= 0 && bit(absbits, ABS_MT_POSITION_X) &&
+                        bit(absbits, ABS_MT_POSITION_Y) && ioctl(fd, EVIOCGPROP(sizeof(props)), props) >= 0 &&
+                        bit(props, INPUT_PROP_DIRECT);
+        close(fd);
+        return ok;
+    }
+    void poll(std::vector<TouchEvent>& out) override {
+        input_event ev[64];
+        for (;;) {
+            const ssize_t n = read(fd_, ev, sizeof(ev));
+            if (n < static_cast<ssize_t>(sizeof(input_event))) break;
+            for (size_t i = 0; i < static_cast<size_t>(n) / sizeof(input_event); ++i) handle(ev[i], out);
+        }
+        // The finger rests: repeat its position, as touch_view.py does, so the hold does not time out.
+        const double now = seconds();
+        if (down_ && now - last_emit_ > 0.2) emit(TouchEvent::kMove, out);
+    }
+    std::string status() const override { return label_ + " events=" + std::to_string(events_); }
+
+private:
+    static double seconds() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void emit(TouchEvent::Phase ph, std::vector<TouchEvent>& out) {
+        TouchEvent e;
+        e.phase = ph;
+        e.uv[0] = static_cast<float>(x_ - x0_) / static_cast<float>(x1_ - x0_);
+        e.uv[1] = static_cast<float>(y_ - y0_) / static_cast<float>(y1_ - y0_);
+        out.push_back(e);
+        last_emit_ = seconds();
+        ++events_;
+    }
+    void handle(const input_event& e, std::vector<TouchEvent>& out) {
+        if (e.type == EV_ABS) {
+            if (multi_) {   // protocol B: only the first slot (the first finger) is used
+                if (e.code == ABS_MT_SLOT) slot_ = e.value;
+                else if (slot_ == 0 && e.code == ABS_MT_TRACKING_ID) want_down_ = e.value >= 0;
+                else if (slot_ == 0 && e.code == ABS_MT_POSITION_X) x_ = e.value, moved_ = true;
+                else if (slot_ == 0 && e.code == ABS_MT_POSITION_Y) y_ = e.value, moved_ = true;
+            } else {
+                if (e.code == ABS_X) x_ = e.value, moved_ = true;
+                else if (e.code == ABS_Y) y_ = e.value, moved_ = true;
+            }
+        } else if (e.type == EV_KEY && e.code == BTN_TOUCH && !multi_) {
+            want_down_ = e.value != 0;
+        } else if (e.type == EV_SYN && e.code == SYN_REPORT) {   // one complete report
+            if (want_down_ && !down_) {
+                down_ = true;
+                emit(TouchEvent::kDown, out);
+            } else if (!want_down_ && down_) {
+                down_ = false;
+                emit(TouchEvent::kUp, out);
+            } else if (down_ && moved_) {
+                emit(TouchEvent::kMove, out);
+            }
+            moved_ = false;
+        } else if (e.type == EV_SYN && e.code == SYN_DROPPED) {   // the kernel dropped events: let go
+            if (down_) {
+                down_ = want_down_ = false;
+                emit(TouchEvent::kUp, out);
+            }
+        }
+    }
+
+    int fd_ = -1;
+    bool multi_ = false, down_ = false, want_down_ = false, moved_ = false;
+    int slot_ = 0, x_ = 0, y_ = 0, x0_ = 0, x1_ = 1, y0_ = 0, y1_ = 1;
+    double last_emit_ = 0;
+    uint64_t events_ = 0;
+    std::string label_;
+};
+
 class UdpEyeSource final : public EyeSource {
 public:
     ~UdpEyeSource() override {
@@ -624,6 +738,31 @@ private:
 std::unique_ptr<EyeSource> createUdpEyeSource(const std::string& bind_addr, int port, std::string& err) {
     auto s = std::make_unique<UdpEyeSource>();
     if (!s->open(bind_addr, port, err)) return nullptr;
+    return s;
+}
+
+std::unique_ptr<TouchSource> createEvdevTouchSource(const std::string& device, std::string& err) {
+    std::string path = device;
+    if (device == "auto") {
+        path.clear();
+        std::vector<std::string> names;
+        if (DIR* d = opendir("/dev/input")) {
+            while (dirent* e = readdir(d))
+                if (std::strncmp(e->d_name, "event", 5) == 0) names.push_back(std::string("/dev/input/") + e->d_name);
+            closedir(d);
+        }
+        bool denied = false;
+        for (const std::string& n : names) {
+            if (access(n.c_str(), R_OK) != 0) denied = true;
+            else if (path.empty() && EvdevTouchSource::isTouchscreen(n)) path = n;
+        }
+        if (path.empty()) {
+            err = denied ? "no readable touchscreen in /dev/input (add the user to the group \"input\")" : "no touchscreen in /dev/input";
+            return nullptr;
+        }
+    }
+    auto s = std::make_unique<EvdevTouchSource>();
+    if (!s->open(path, err)) return nullptr;
     return s;
 }
 

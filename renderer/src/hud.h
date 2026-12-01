@@ -24,6 +24,23 @@ public:
     void drawOverlay(const std::vector<std::string>& big, bool big_top, const std::string& top, int digit, float curtain,
                      int viewport_w, int viewport_h, int unit, const float* mark = nullptr, float mark_alpha = 0.f);
 
+    // A touch button: a rounded-looking panel with a centred label. Rectangle in picture coordinates (u, v in
+    // [0, 1], origin top-left). active = drawn in the "on" colour.
+    void drawButton(const std::string& label, float u0, float v0, float u1, float v1, bool active, int viewport_w,
+                    int viewport_h, int unit);
+
+    // Free drawing (the audience view): shapes are collected, then drawn with one call. Pixel coordinates, y down;
+    // colours straight (not premultiplied).
+    void shapesBegin() { verts_.clear(); }
+    void shapeLine(float x0, float y0, float x1, float y1, float width, const float rgba[4]);
+    void shapeRect(float x0, float y0, float x1, float y1, const float rgba[4]);
+    void shapeTri(float x0, float y0, float x1, float y1, float x2, float y2, const float rgba[4]);
+    void shapeText(float x, float y, const std::string& s, int scale, const float rgba[4]);
+    void shapesDraw(int viewport_w, int viewport_h) {
+        if (!verts_.empty()) flush(viewport_w, viewport_h);
+        verts_.clear();
+    }
+
 private:
     void flush(int viewport_w, int viewport_h);
     void rect(float x0, float y0, float x1, float y1, const float rgba[4]);

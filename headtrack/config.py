@@ -4,6 +4,8 @@
     원점 = 화면 표시 영역의 중심
     +x = 관람자가 볼 때 오른쪽, +y = 위, +z = 화면에서 관람자 쪽으로 나오는 방향
 웹캠은 화면과 같은 평면에 있고 광축이 +z 이므로, 힌지 각도와 무관하게 성립한다.
+모니터 위에 따로 얹은 웹캠은 그렇지 않을 수 있다(기울여 세운 포터블 모니터에 웹캠이 수평으로 물린 경우):
+그때는 pitch_up_deg, offset_front_mm 으로 화면 기준 웹캠의 각도와 앞뒤 위치를 적는다.
 """
 from __future__ import annotations
 
@@ -32,6 +34,9 @@ class Camera:
     offset_x_mm: float = 0.0    # 화면 중심 기준 렌즈 위치 (가로)
     offset_above_top_mm: float = 5.0   # 표시 영역 윗변에서 렌즈까지 (자로 재서 수정)
     f_px: float | None = None   # 보정된 초점거리(px, `width` 기준). 있으면 dfov 대신 사용
+    pitch_up_deg: float = 0.0   # 광축이 화면 법선(+z)보다 위로 향한 각도. 화면과 나란하면 0.
+                                # 화면이 뒤로 15° 누웠는데 웹캠은 수평을 보면 -15
+    offset_front_mm: float = 0.0   # 렌즈가 화면 평면보다 관람자 쪽으로 나온 거리
 
     @property
     def focal_px(self) -> float:
@@ -45,7 +50,7 @@ class Camera:
         return math.degrees(2 * math.atan(self.width / 2 / self.focal_px))
 
     def position_mm(self, screen: Screen) -> tuple[float, float, float]:
-        return (self.offset_x_mm, screen.height_mm / 2 + self.offset_above_top_mm, 0.0)
+        return (self.offset_x_mm, screen.height_mm / 2 + self.offset_above_top_mm, self.offset_front_mm)
 
 
 @dataclass

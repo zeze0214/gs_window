@@ -1,2 +1,5 @@
 # Shell scripts run on the board (Linux): keep LF even in a Windows checkout (core.autocrlf=true).
 *.sh text eol=lf
+# Files read on the board (Linux): keep LF even in a Windows checkout.
+*.env text eol=lf
+*.service text eol=lf

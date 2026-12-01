@@ -8,6 +8,12 @@
 //     a tap.
 // CPU only (no GL): the hiding search runs once per round behind the curtain, the face test on a few rays
 // every few frames.
+//
+// The screen may be tilted (a portable monitor leaning back on its stand): everything in the interface is in the
+// screen frame, as elsewhere in the renderer, but inside this class the work is done in a LEVEL frame: x = the
+// screen's x made horizontal, y = the map's up, z = horizontal, towards the viewer. There "behind an object" is
+// -z, "on the desk" is a constant y, and a place on the desk stays on the desk. For an upright screen the two
+// frames are the same. Only the draw order of the renderer (by screen z) is still taken from the screen frame.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -26,6 +32,9 @@ public:
     struct Moves {
         const float (*obj_move)[4] = nullptr;
         const float* obj_away = nullptr;
+        int held_id = 0;   // the object a finger is dragging right now (the cat does not run behind it)
+        bool allow_moved = false;   // in the middle of a round also behind objects that have been moved (else only
+                                    // behind those still in place, as long as there is one)
     };
     struct Place {
         float offset[3] = {0, 0, 0};    // of the cat from where it was captured (screen frame [m])
@@ -34,6 +43,7 @@ public:
         int hidden_rays = 0, rays = 0;  // rays that were blocked before the first one that was not
         bool leanable = false;          // its face shows from 15 cm to the left, right or higher (no drag needed)
         bool ears_show = false;         // hidden up to the face, but the tips of its ears may show over the object
+        int covered = 0, outline = 0;   // outline points the eye does not see, of all (= outline when hidden)
         double ms = 0;
         std::string trace;              // per object looked at, in order: "id: result (places tried, ms)"
     };
@@ -51,6 +61,13 @@ public:
     // of it). Behind every other object the cat has to be hidden completely.
     // The cat at `off` would be on / behind one of the keep-off objects.
     bool offLimits(const float off[3]) const;
+    // Objects (ids) the cat may stand up to `depth` metres inside of, at their back: their own Gaussians do not
+    // count as taking up the space there (the scarf: pressed into its back the cat is covered to the ear tips,
+    // and that part of the scarf is never seen from behind). Call before the first search.
+    void setOverlap(const std::vector<int>& ids, float depth) {
+        overlap_ok_ = ids;
+        overlap_m_ = depth;
+    }
     bool ready() const { return ready_; }
 
     // The object is drawn first, each with the same chance (cup, box, scarf: one in three), and the place is
@@ -76,6 +93,16 @@ public:
     void setCatPlace(const float cat_off[3]);
     // How many of the kFacePoints points on the cat's head the eye sees through the screen (w x h metres).
     int faceVisible(const float eye[3], const Moves& mv, float screen_w_m, float screen_h_m) const;
+    // How many of the points on the cat's outline (bodyPoint: ear tips, edges, legs) the eye sees through the
+    // screen. Used with faceVisible to notice any part of the cat coming into view (it then runs away).
+    int outlineVisible(const float eye[3], const Moves& mv, float screen_w_m, float screen_h_m) const;
+    // A dragged object has been pushed into the cat (their boxes overlap by more than 1 cm): it has to get away.
+    bool pushedByObject(const Moves& mv) const;
+    int outlinePoints() const { return static_cast<int>(body_.size()); }
+    // Check of a hiding place against the cat's own Gaussians (all of its solid ones, not just the points the
+    // search looks at): how many of them the eye sees (more than half the light gets through, inside the
+    // picture). total = how many were looked at. For the log after every hide.
+    int auditVisible(const float eye[3], const Moves& mv, float screen_w_m, float screen_h_m, int& total) const;
 
     // Fraction of the light that gets from p to the eye o (1 = free view), as the renderer blends: it draws the
     // Gaussians back to front by the screen z of their centres, so what covers the cat is every Gaussian whose
@@ -87,13 +114,20 @@ public:
 
 private:
     struct G {
-        float c[3];    // centre
+        float c[3];    // centre (level frame)
+        float zs;      // screen z of the centre: the renderer's draw order
         float a[6];    // inverse covariance: xx xy xz yy yz zz
         float op;      // opacity
         float r2;      // (3 sigma)^2 bound
         uint16_t id;   // object id (>= 100: filler / copy of an object, see splat_renderer.h)
     };
-    static constexpr int kEyes = 4, kBody = 9, kRays = kEyes * kBody;
+    static constexpr int kEyes = 4;
+    int kBody = 9, kRays = kEyes * 9;   // set by init(): points on the cat's outline, x the eyes
+    int top_row_ = 3;                   // of them, the first top_row_ are the top row (ear tips, head)
+    std::vector<std::array<float, 3>> body_;   // the outline points where the cat was captured (level frame)
+    std::vector<std::array<float, 3>> all_;    // its solid Gaussians (level frame, thinned out): auditVisible
+    int countVisible(const float eye_s[3], const Moves& mv_s, float screen_w_m, float screen_h_m,
+                     const std::function<void(size_t, float[3])>& point, size_t n, float tube_extra) const;
     struct Cand {
         float off[3];
         int behind;
@@ -104,12 +138,27 @@ private:
     // few solid Gaussians inside its footprint between the desk and the top of its head. Returns the height
     // to stand at above the level it was captured at (always 0: on the desk).
     // skip_movable: leave the movable objects out (they are not where they were captured).
-    float standHeight(float x, float z, bool& blocked, bool skip_movable = false) const;
-    void bodyPoint(int k, const float off[3], float p[3]) const;   // kBody points on the cat, head first
+    // ignore_id: that object's own Gaussians do not count (setOverlap).
+    float standHeight(float x, float z, bool& blocked, bool skip_movable = false, int ignore_id = 0) const;
+    std::vector<int> overlap_ok_;
+    float overlap_m_ = 0.f;
+    // kBody points on the cat's outline, top row first: per cell of a 4 x 5 grid over its width and height, the
+    // Gaussian of the cat nearest to the viewer (so the ear tips, the sides and the legs are looked at, not only
+    // the middle of the body).
+    void bodyPoint(int k, const float off[3], float p[3]) const;
     void facePoint(int k, const float off[3], float p[3]) const;   // kFacePoints points on its head
+    // The Gaussians of `sub` that can lie on a ray from around the eye (within eye_spread) to the cat at off:
+    // nearer to the viewer than the cat's front and inside a tube around the line eye -> cat. One pass over
+    // `sub`; the rays then only look at these few (on the board this is what makes a search affordable).
+    std::vector<uint32_t> bundle(const float eye[3], const float off[3], const std::vector<uint32_t>& sub, const Moves* mv,
+                                 float eye_spread) const;
     // Through the Gaussians of `sub` only, the objects where mv says:
     int hiddenRays(const float eye[3], const float off[3], const std::vector<uint32_t>& sub, const Moves* mv) const;   // rays blocked before the first free one
     int faceSeenFrom(const float eye[3], const float off[3], const std::vector<uint32_t>& sub, const Moves* mv) const; // face points seen
+    // None of the cat's solid Gaussians (all_) shows (more than half the light) from the eye or 3 cm around it.
+    bool allHidden(const float eye[3], const float off[3], const std::vector<uint32_t>& sub, const Moves* mv) const;
+    // Outline points (of kBody) the eye itself does not see (less than half the light).
+    int outlineCovered(const float eye[3], const float off[3], const std::vector<uint32_t>& sub, const Moves* mv) const;
     // Hidden except for the tips of the ears: its face and everything below (from the eye and 3 cm to either side).
     bool hiddenButEars(const float eye[3], const float off[3], const std::vector<uint32_t>& sub, const Moves* mv) const;
     // Dragging one of the movable objects away would show the face to this eye (so the round can be won).
@@ -117,6 +166,26 @@ private:
     bool shownByMoving(const float eye[3], const float off[3], const std::vector<uint32_t>& sub, const Moves* mv,
                        int only_id = 0) const;
 
+    // The search itself, everything in the level frame.
+    bool findLevel(const float eye[3], const std::vector<std::array<float, 3>>& extra, const float* prev,
+                   const std::function<void(float[3])>& clamp, std::mt19937& rng, Place& out, float lean_share,
+                   const Moves* mv, double budget_ms) const;
+    void toLevel(const float s[3], float l[3]) const {
+        for (int r = 0; r < 3; ++r) l[r] = L_[3 * r] * s[0] + L_[3 * r + 1] * s[1] + L_[3 * r + 2] * s[2];
+    }
+    void toScreen(const float l[3], float s[3]) const {
+        for (int c = 0; c < 3; ++c) s[c] = L_[c] * l[0] + L_[3 + c] * l[1] + L_[6 + c] * l[2];
+    }
+    float screenZ(const float l[3]) const { return L_[2] * l[0] + L_[5] * l[1] + L_[8] * l[2]; }   // of a level-frame vector
+    // The moves of the objects (screen frame, as the renderer has them) in the level frame.
+    struct LevelMoves {
+        float move[32][4];
+        Moves mv;
+    };
+    void levelMoves(const Moves* in, LevelMoves& out) const;
+
+    float L_[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};   // level_from_screen (rows: level x, y, z in screen coordinates)
+    float cat_front_zs_ = 0;                     // screen z of the cat's front where it was captured
     bool ready_ = false;
     int cat_id_ = 0, up_ = 1;          // up_: screen axis of the map's "up"
     float up_sign_ = 1.f;
