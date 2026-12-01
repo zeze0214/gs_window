@@ -2,24 +2,25 @@
 
 This project makes a monitor look like a window. A real desk scene is captured as a 3D Gaussian Splatting (3DGS) map. Face tracking finds the viewer's eye position, and the scene is drawn as it would be seen from that eye through the monitor. When the viewer moves their head, the picture changes the way a view through a window does.
 
-Face tracking (NPU) and rendering (GPU) both run on one Rubik Pi 3 board. Team project for KAIST AIS405 (Introduction to On-Device AI).
+Face tracking (NPU) and rendering (GPU) both run on one Rubik Pi 3 board, without a laptop: a portable touch monitor on the board's USB-C port is the window (picture and touch input over one cable), and a projector on its HDMI port shows the audience view. A mini-game, "catch the cat", is played on it by touch. Team project for KAIST AIS405 (Introduction to On-Device AI).
 
 ## Quick start
 
-**A. Demo on the board (already set up).** The board holds the renderer, the maps, the face model and a provisional `calib.json`. Nothing has to be cloned or built.
+**A. Demo on the board (already set up, starts by itself).** The board holds the renderer, the maps, the face model and `calib.json`, and runs the demo at boot. Nothing has to be cloned, built or typed.
 
-1. Plug the HDMI monitor and the USB webcam into the board, then power it on and wait about 30 seconds.
-2. Join the Wi-Fi network `gswin-board` from a laptop (ask the team for the Wi-Fi and login passwords).
-3. Log in and start the demo:
+1. Connect the webcam (USB-A) and the projector or a monitor (HDMI) to the board. Power the board with its own USB-C charger (12 V PD is what Thundercomm asks for) and the touch monitor (BitM P158FT) with its own charger on its second USB-C port: powered by the board alone it resets the board.
+2. Wait until the board has booted (about 30 s), then connect the touch monitor to the board's USB-C port. (Plugged in at boot, the monitor's touch panel often does not come up.)
+3. The window appears on the touch monitor and the audience view on HDMI. `PLAY GAME` in the lower right corner starts the mini-game; tap the screen to play, `EXIT GAME` ends it.
 
-   ```bash
-   ssh ubuntu@10.42.0.1
-   cd ~/gs_window/renderer
-   ./run_demo.sh            # scripted eye path, no webcam needed (checks the picture)
-   ./run_demo.sh track      # webcam + NPU face tracking + renderer
-   ```
+At boot the board waits up to 2 minutes for the monitor, its touch panel, the webcam and HDMI and reboots if one is missing (at most 5 times in a row; `renderer/README.md`, "Touch monitor on the board"). To work on the board, log in over Wi-Fi (see [Connecting to the board](#connecting-to-the-board)); `run_demo.sh` still starts any mode by hand:
 
-4. Open `http://10.42.0.1:8080/` in the laptop's browser for the audience view. Stop the demo with Ctrl+C.
+```bash
+cd ~/gs_window/renderer
+sudo systemctl stop gs-window   # the demo started at boot
+./run_demo.sh            # scripted eye path, no webcam needed (checks the picture)
+./run_demo.sh track      # webcam + NPU face tracking + renderer (what the autostart runs)
+sudo systemctl start gs-window
+```
 
 **B. Working on the code on a PC.**
 
@@ -63,9 +64,13 @@ cd docs/viewer && python3 -m http.server 8000     # then open http://localhost:8
 
 The page has to be served over HTTP as above; opening `index.html` by double-click does not load the scene files.
 
-**Audience view.** The screen that everyone other than the viewer watches on a projector. The viewer's eye (orange), the monitor (yellow) and the visible range (blue) are drawn live on the map, with the viewer's own picture in the lower right corner.
+**Audience view.** The screen that everyone other than the viewer watches on a projector, drawn by the renderer itself on the board's HDMI output: the map seen from above at an angle while the camera slowly swings around it, the viewer's eye (orange), the monitor (yellow), what the viewer can see (blue), the range the eye may move in (grey), the webcam (pink), the cat (yellow while hidden, red while seen, green when found) and the viewer's own picture in the lower right corner.
 
-![Audience view](docs/media/audience_view.jpg)
+![Audience view on HDMI](docs/media/audience_view_hdmi.jpg)
+
+The earlier version of it is a web page (`renderer/tools/audience/`, still started by `run_demo.sh` at `http://<board>:8080/`):
+
+![Audience view in a browser](docs/media/audience_view.jpg)
 
 **Face-tracking link test.** A synthetic face moves along a known path. Left: the picture drawn from the true eye position. Middle: the picture drawn from the tracked eye position. Right: their difference, amplified 4 times.
 
@@ -85,11 +90,11 @@ flowchart LR
     D[USB webcam] --> E[Face landmarks on the NPU<br>headtrack/tracker.py]
     E --> F[3D eye position + Kalman prediction<br>headtrack/geometry.py]
     F -- "UDP: eye position" --> G[Off-axis 3DGS renderer on the GPU<br>renderer/]
-    G --> H[HDMI monitor = the window]
-    G -- "UDP: frame info" --> I[Audience view server<br>renderer/tools/audience/]
+    G --> H[USB-C touch monitor = the window]
+    H -- "touch (USB)" --> G
+    G --> I[HDMI projector = audience view]
   end
   C --> G
-  I -- "HTTP" --> J[Laptop browser → projector]
 ```
 
 ## How it works
@@ -101,10 +106,13 @@ The desk scene is recorded with a RealSense D455. Four AprilTags on the desk fix
 A face landmark model (MediaPipe face landmark; on the board it runs on the NPU through LiteRT + QNN) locates the eyes in the webcam image. The distance to the eyes follows from the pixel distance between them, and the error caused by a turned head is corrected using the head rotation. A Kalman filter reduces jitter and predicts the position at the moment the frame will be shown (about 40 ms ahead). `headtrack/eye_sender.py` sends the result to the renderer.
 
 **3. Drawing the window (`renderer/`)**
-A 3DGS renderer written in C++17 and OpenGL ES 3.0. It draws the map with an asymmetric (off-axis) frustum whose apex is the eye and whose edges pass through the four corners of the monitor, so moving the eye to the right reveals more of the left side behind the window. On the board it outputs straight to HDMI without a display server (EGL + GBM + KMS) and draws the 100k-Gaussian map at 1280×720 and 60 fps.
+A 3DGS renderer written in C++17 and OpenGL ES 3.0. It draws the map with an asymmetric (off-axis) frustum whose apex is the eye and whose edges pass through the four corners of the monitor, so moving the eye to the right reveals more of the left side behind the window. On the board it outputs straight to the displays without a display server (EGL + GBM + KMS) and draws the 100k-Gaussian map at 1280×720 and 60 fps on the touch monitor, which leans back 15 degrees on its own stand (the map is packed for that screen pose, the virtual desk stays level). Touching the screen drags the objects of the map (cup, box, scarf, cat).
 
-**4. Audience view (`renderer/tools/audience/`)**
-A small web server on the board receives the eye position from the renderer and passes it to browsers. A laptop on the same network opens `http://<board address>:8080/` and shows the screen pictured above.
+**4. Audience view (`renderer/`, HDMI)**
+The same renderer draws the scene a second time, from a camera above the desk, on the second display (HDMI, 1920×1080). It does so while the window's picture waits for its vblank and only when something in the scene has moved, so the window keeps 60 fps.
+
+**5. Mini-game "catch the cat" (`renderer/src/game.*`, `cat_visibility.*`)**
+The cat hides behind the cup, the box or the scarf, out of sight of where the viewer's eye is: rays from the eye to the cat are followed through the map's Gaussians as the renderer blends them, and the place is checked against all of the cat's Gaussians. The player leans to look behind the objects or drags them away and taps the cat. The cat sneaks to another place every few seconds, and runs away 0.1 s after any part of it has come into view.
 
 ### What the two programs exchange
 
@@ -141,9 +149,11 @@ cd ~/gs_window/renderer
 SCENE=300k QUAD=full ./run_demo.sh   # other map size and splat size
 ```
 
-`run_demo.sh` also starts the audience view server and prints its address. `~/gs_window/audience/` on the board must hold the two files from `renderer/tools/audience/`, `scene_meta.json` and `scene_*_sh0.bin` (written by `phaseB/export_web.py`).
+`run_demo.sh` also starts the web audience view server and prints its address. `~/gs_window/audience/` on the board must hold the two files from `renderer/tools/audience/`, `scene_meta.json` and `scene_*_sh0.bin` (written by `phaseB/export_web.py`).
 
-`track` mode needs the `.py` files from `headtrack/`, the face model and `calib.json` in `~/headtrack/` on the board. The screen size in `calib.json` has to match the real monitor and the map's `scene_meta.json`, and the webcam's focal length has to be calibrated (`headtrack/README.md`, section 6).
+The board's setup for the touch monitor is `~/gs_window/renderer/setup.env` (from `renderer/tools/setup_p158ft.env`: scene folder `p158ft/` packed for the tilted screen, screen size, scene scale 0.65, the range the eye may move in, `WINDOW=dp`). With a second display connected the renderer draws the audience view there (`audience:` in `device_profile.yaml`). The autostart is `renderer/tools/autostart.sh` + `gs-window.service` (installed; the board's desktop `weston-autostart` is disabled). Details: `renderer/README.md`, "Touch monitor on the board".
+
+`track` mode needs the `.py` files from `headtrack/`, the face model and `calib.json` in `~/headtrack/` on the board. The screen size in `calib.json` has to match the real monitor; for the Logitech C270 on top of the touch monitor it holds `dfov_deg: 55` (the webcam's field of view; a wrong one makes every distance and the parallax wrong). The focal length can be calibrated more precisely (`headtrack/README.md`, section 6).
 
 ### Moving the Rubik Pi box by touch (laptop screen + HDMI capture dongle)
 
@@ -175,13 +185,12 @@ OUTPUT=stream CAMERA=2 ./run_demo.sh track            # board: no display needed
 python touch_view.py --stream 172.20.60.18          # laptop: picture from the board, touches back to it
 ```
 
-**Mini-game: find the cat.** `GAME=1 ./run_demo.sh track` on the board (or `s` in `touch_view.py`) turns
-the scene into hide-and-seek: the cat figure hides behind an object, the player leans to look behind the
-objects or drags them away and taps the cat: `SUCCESS!` and the time it took. The cat hides out of sight of
-where the viewer's eye is, and sneaks to a new hiding place every few seconds and when it has been seen. The
-next tap starts a 3 s count and a new round. The audience view shows all of it live: dragged objects where
-they are, and the cat with a frame around it (red while the viewer can see it). Details: `renderer/README.md`,
-"Mini-game".
+**Mini-game: catch the cat.** The `PLAY GAME` button on the screen (or `GAME=1 ./run_demo.sh track`, or `s` in
+`touch_view.py`) turns the scene into hide-and-seek: the cat figure hides behind the cup, the box or the scarf,
+the player leans to look behind the objects or drags them away and taps the cat: `SUCCESS!` and the time it
+took. The cat hides out of sight of where the viewer's eye is, sneaks to a new hiding place every few seconds and
+runs away as soon as it has been seen. The next tap starts a 3 s count and a new round. The audience view shows
+all of it live. Details: `renderer/README.md`, "Mini-game".
 
 ### Testing the link without a camera
 
@@ -229,14 +238,14 @@ Needs Linux with an NVIDIA GPU. Install the packages listed in `requirements-pha
 
 ## Connecting to the board
 
-- The board opens the Wi-Fi hotspot `gswin-board` by itself about 30 seconds after power-on (board address 10.42.0.1). A PC joins it and logs in with `ssh ubuntu@10.42.0.1` and the board's password; adding the PC's SSH public key to `~/.ssh/authorized_keys` on the board removes the password prompt.
+- About 30 seconds after power-on the board joins a Wi-Fi network it knows (saved with `nmcli`, e.g. a laptop's mobile hotspot, which it prefers); if there is none, it opens its own hotspot `gswin-board` (board address 10.42.0.1). A PC logs in with `ssh ubuntu@<board address>` and the board's password; adding the PC's SSH public key to `~/.ssh/authorized_keys` on the board removes the password prompt.
 - While the hotspot is on, neither the board nor a PC connected to it has internet over that Wi-Fi. For internet on the board, switch it to a known network with `nmcli con up <name>`; the hotspot comes back after a reboot.
-- If the renderer stops with `drmModeSetCrtc: Permission denied`, a desktop session holds the display: run `systemctl --user stop weston-autostart.service` and start the demo again (`run_demo.sh` normally does this by itself).
+- If the renderer stops with `drmModeSetCrtc: Permission denied`, something else holds the display: the demo started at boot (`sudo systemctl stop gs-window`) or a desktop session (`systemctl --user stop weston-autostart.service`).
 - The debug UART (CH343, 115200) is read with `tools/board_serial.sh`.
 - If the board boots into emergency mode, run `udevadm trigger --action=change /dev/sda2; systemctl default` on the console.
 
 ## Status
 
-- The map, the renderer and the audience view have been run on the board.
-- The link between face tracking and the renderer has been checked with a synthetic face, and on the board with the NPU model reading a recorded video (`./run_demo.sh track` with `TRACK_SRC`). A real webcam on the board is still to be done, including the webcam's focal-length calibration.
-- The size and position of the monitor are provisional. Once the demo monitor is chosen, `scene_meta.json` and `calib.json` get the measured values.
+- The whole demo runs on the board without a laptop (2026-12-01): face tracking from the webcam on the NPU (30 fps, about 6 ms per frame), the window on the touch monitor at 60 fps with touch input, the audience view on HDMI, the mini-game, all started at boot.
+- The demo monitor is a BitM P158FT (15.6", 344 × 194 mm) leaning back 15 degrees on its stand; the scenes in `p158ft/` on the board are packed for that pose (`renderer/tools/tilt_window.py`).
+- Open: the board's own charger should give 12 V (USB-C PD); the webcam's focal length is taken from its datasheet (55 degrees), not calibrated.
