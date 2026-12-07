@@ -172,29 +172,39 @@ A synthetic face moves along a known path. **Left:** the picture drawn from the 
 **Webcam → eye detection → 3D eye position → off-axis frustum → 3DGS render → display**
 
 ```mermaid
-flowchart LR
-  subgraph PC["🖥️ A. Map building (desktop, once, offline)"]
-    A["Capture<br>D455 + 4 AprilTags<br><i>capture/</i>"] --> B["SfM + frame/scale<br>COLMAP, metres<br><i>phaseB/</i>"]
-    B --> B2["GS optimization<br>gsplat 30k steps"]
+flowchart TB
+  subgraph PC["🖥️ A. Map building — desktop, once, offline"]
+    direction LR
+    A["📸 Capture<br>D455 + 4 AprilTags<br><i>capture/</i>"] --> B["SfM + metric frame<br>COLMAP<br><i>phaseB/</i>"]
+    B --> B2["3DGS training<br>gsplat · 30k steps"]
     B2 --> B3["Crop · prune → 100k<br>+ fine-tune"]
     B3 --> C["Board export .gsw<br><i>renderer/pack.py</i>"]
   end
-  subgraph BOARD["⚡ B. Real time (Rubik Pi 3, every frame)"]
+
+  PC == "only the map file is copied to the board" ==> BOARD
+
+  subgraph BOARD["⚡ B. Real time — Rubik Pi 3, every frame"]
+    direction LR
     D["📷 USB webcam"] --> E["Face landmarks<br><b>NPU</b> · QNN HTP<br><i>headtrack/tracker.py</i>"]
     E --> F["3D eye + Kalman<br>40 ms prediction<br><b>CPU</b> · <i>geometry.py</i>"]
-    F -- "UDP {t, eye, valid}" --> G["Off-axis 3DGS render<br><b>GPU</b> · OpenGL ES<br><i>renderer/</i>"]
+    F -- "UDP<br>{t, eye, valid}" --> G["Off-axis 3DGS render<br><b>GPU</b> · OpenGL ES<br><i>renderer/</i>"]
     G --> H["🪟 USB-C touch monitor<br>= the window"]
-    H -- "touch (USB)" --> G
+    H -. "touch" .-> G
     G --> I["📽️ HDMI projector<br>= audience view"]
   end
-  C -- "only the map file<br>is copied to the board" --> G
 
-  classDef npu fill:#ede7ff,stroke:#7B61FF,color:#222;
-  classDef cpu fill:#e8f5e9,stroke:#43a047,color:#222;
-  classDef gpu fill:#e3f0fc,stroke:#2E86DE,color:#222;
+  classDef step fill:#f6f8fa,stroke:#8c959f,color:#1f2328;
+  classDef npu fill:#ede7ff,stroke:#7B61FF,stroke-width:2px,color:#1f2328;
+  classDef cpu fill:#e8f5e9,stroke:#43a047,stroke-width:2px,color:#1f2328;
+  classDef gpu fill:#e3f0fc,stroke:#2E86DE,stroke-width:2px,color:#1f2328;
+  classDef io fill:#fff8e1,stroke:#f0a500,color:#1f2328;
+  class A,B,B2,B3,C step;
   class E npu;
   class F cpu;
   class G gpu;
+  class D,H,I io;
+  style PC fill:#ffffff00,stroke:#8c959f,stroke-dasharray:4 3
+  style BOARD fill:#ffffff00,stroke:#8c959f,stroke-dasharray:4 3
 ```
 
 ## 🔧 How it works
